@@ -6,6 +6,10 @@ import {
   DEFAULT_VAULT_UNLOCK_MINUTES,
   normalizeVaultUnlockMinutes,
 } from '@/services/vaultPreferences'
+import {
+  DEFAULT_GLOBAL_SEARCH_SHORTCUT,
+  normalizeGlobalSearchShortcut,
+} from '@/services/globalSearchShortcuts'
 import type {
   WorkNote,
   WorkProject,
@@ -28,6 +32,8 @@ export interface UserWorkbenchSettings {
   compactSidebar: boolean
   navigationMode: 'normal' | 'accordion'
   vaultUnlockMinutes: number
+  globalSearchShortcut: string
+  doubleShiftSearchEnabled: boolean
   codexName: string
   codexIconDataUrl: string | null
 }
@@ -74,6 +80,13 @@ export function loadUserWorkbenchSettings(email: string) {
     vaultUnlockMinutes: normalizeVaultUnlockMinutes(
       value.vaultUnlockMinutes ?? DEFAULT_VAULT_UNLOCK_MINUTES,
     ),
+    globalSearchShortcut: normalizeGlobalSearchShortcut(
+      value.globalSearchShortcut ?? DEFAULT_GLOBAL_SEARCH_SHORTCUT,
+    ),
+    doubleShiftSearchEnabled:
+      typeof value.doubleShiftSearchEnabled === 'boolean'
+        ? value.doubleShiftSearchEnabled
+        : true,
     codexName:
       typeof value.codexName === 'string' && value.codexName.trim()
         ? value.codexName.trim()

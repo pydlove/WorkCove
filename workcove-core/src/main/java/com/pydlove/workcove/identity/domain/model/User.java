@@ -62,6 +62,15 @@ public final class User {
         return passwordHash;
     }
 
+    public User withPasswordHash(PasswordHash newPasswordHash) {
+        return new User(
+                id,
+                email,
+                displayName,
+                newPasswordHash,
+                createdAt);
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }

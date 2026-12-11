@@ -13,6 +13,7 @@ import { DEFAULT_WORKSPACE_ID } from '@/types/workspace'
 
 const STORAGE_KEY = 'workcove.deployments.v1'
 const RUN_STATUSES = new Set<DeploymentRunStatus>([
+  'RUNNING',
   'SUCCESS',
   'FAILED',
   'TIMEOUT',
@@ -47,6 +48,17 @@ function normalizeDeployment(value: DeploymentConfig): DeploymentConfig | null {
     remoteDirectory: value.remoteDirectory.trim(),
     scriptFilename: value.scriptFilename.trim(),
     scriptContent: value.scriptContent,
+    projectPaths: Array.isArray(value.projectPaths)
+      ? [...new Set(
+          value.projectPaths
+            .filter(
+              (projectPath): projectPath is string =>
+                typeof projectPath === 'string',
+            )
+            .map((projectPath) => projectPath.trim())
+            .filter(Boolean),
+        )]
+      : [],
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
   }
@@ -63,6 +75,7 @@ function normalizeRun(value: DeploymentRun): DeploymentRun | null {
   }
   return {
     id: value.id,
+    jobId: typeof value.jobId === 'string' ? value.jobId : '',
     workspaceId:
       typeof value.workspaceId === 'string' && value.workspaceId
         ? value.workspaceId
@@ -82,7 +95,10 @@ function normalizeRun(value: DeploymentRun): DeploymentRun | null {
     summary: typeof value.summary === 'string' ? value.summary : '',
     output: typeof value.output === 'string' ? value.output : '',
     startedAt: value.startedAt,
-    finishedAt: value.finishedAt,
+    finishedAt:
+      typeof value.finishedAt === 'string'
+        ? value.finishedAt
+        : null,
   }
 }
 

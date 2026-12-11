@@ -85,6 +85,23 @@ public final class CodexAttachmentService {
         return List.copyOf(attachments);
     }
 
+    public CodexAttachment find(
+            long ownerId,
+            String workspaceId,
+            String attachmentId) {
+        if (ownerId <= 0) {
+            throw new DomainException("用户会话无效");
+        }
+        String scope = safeWorkspaceId(workspaceId);
+        String id = attachmentId == null ? "" : attachmentId.trim();
+        if (id.isEmpty()) {
+            throw new DomainException("附件不存在或无权访问");
+        }
+        return store.find(ownerId, scope, id)
+                .orElseThrow(() ->
+                        new DomainException("附件不存在或无权访问"));
+    }
+
     private String safeName(String value) {
         String name = value == null ? "" : value.strip();
         try {

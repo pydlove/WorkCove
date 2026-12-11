@@ -59,7 +59,7 @@ async function maximizeWindow() {
       class="traffic-light traffic-light--maximize"
       type="button"
       aria-label="最大化窗口"
-      title="全屏"
+      title="最大化或还原窗口"
       @click="maximizeWindow"
     >
       <Maximize2 :size="6" :stroke-width="2.5" />

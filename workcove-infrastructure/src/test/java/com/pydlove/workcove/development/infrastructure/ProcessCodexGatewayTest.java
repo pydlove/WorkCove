@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -94,6 +95,9 @@ class ProcessCodexGatewayTest {
                         + "[\"ELECTRON_RUN_AS_NODE\","
                         + "\"WORKCOVE_BROWSER_CONTROL_URL\","
                         + "\"WORKCOVE_BROWSER_CONTROL_TOKEN\"]"));
+        assertTrue(arguments.contains(
+                "mcp_servers.workcove_browser.default_tools_approval_mode="
+                        + "\"approve\""));
         assertFalse(arguments.stream().anyMatch(
                 argument -> argument.contains("test-token")));
     }
@@ -139,6 +143,7 @@ class ProcessCodexGatewayTest {
                                 Path.of("/tmp/notes.txt"))),
                 "deepseek-flash-official",
                 "xhigh",
+                "workspace-write",
                 List.of("/tmp/test-evidence"));
 
         List<Map<String, Object>> input =
@@ -156,6 +161,28 @@ class ProcessCodexGatewayTest {
         assertEquals(
                 List.of("/tmp/project", "/tmp/test-evidence"),
                 sandboxPolicy.get("writableRoots"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void appliesFullAccessSandboxPolicyDirectlyToTheTurn() {
+        ProcessCodexGateway gateway =
+                new ProcessCodexGateway(new ObjectMapper());
+
+        Map<String, Object> params = gateway.turnParams(
+                "thread-1",
+                "Commit the repository",
+                "/tmp/project",
+                List.of(),
+                null,
+                null,
+                "danger-full-access",
+                null);
+
+        Map<String, Object> sandboxPolicy =
+                (Map<String, Object>) params.get("sandboxPolicy");
+        assertEquals("dangerFullAccess", sandboxPolicy.get("type"));
+        assertFalse(sandboxPolicy.containsKey("writableRoots"));
     }
 
     @Test
@@ -187,5 +214,58 @@ class ProcessCodexGatewayTest {
         assertEquals("localImage", input.get(1).get("type"));
         assertFalse(params.containsKey("cwd"));
         assertFalse(params.containsKey("model"));
+    }
+
+    @Test
+    void recognizesArchivedCodexThreadsForAutomaticRecovery() {
+        assertTrue(ProcessCodexGateway.isArchivedThreadError(
+                new IllegalStateException(
+                        "session thread-1 is archived. "
+                                + "Run `codex unarchive thread-1` "
+                                + "to unarchive it first.")));
+        assertFalse(ProcessCodexGateway.isArchivedThreadError(
+                new IllegalStateException("Codex 请求超时")));
+    }
+
+    @Test
+    void recognizesInactiveCodexTurnsForRecovery() {
+        assertTrue(ProcessCodexGateway.isInactiveCodexTurnError(
+                "no active turn to steer"));
+        assertTrue(ProcessCodexGateway.isInactiveCodexTurnError(
+                "thread not found: 01a19a50"));
+        assertFalse(ProcessCodexGateway.isInactiveCodexTurnError(
+                "Codex 请求超时"));
+    }
+
+    @Test
+    void unarchivesAndRetriesTheOriginalRequest() {
+        ProcessCodexGateway gateway =
+                new ProcessCodexGateway(new ObjectMapper());
+        List<String> methods = new ArrayList<>();
+
+        Map<String, Object> result =
+                gateway.requestWithArchivedRecovery(
+                        "thread/resume",
+                        Map.of("threadId", "thread-1"),
+                        "thread-1",
+                        (method, params) -> {
+                            methods.add(method);
+                            if (methods.size() == 1) {
+                                throw new IllegalStateException(
+                                        "session thread-1 is archived. "
+                                                + "Run `codex unarchive "
+                                                + "thread-1` to unarchive "
+                                                + "it first.");
+                            }
+                            return Map.of("method", method);
+                        });
+
+        assertEquals(
+                List.of(
+                        "thread/resume",
+                        "thread/unarchive",
+                        "thread/resume"),
+                methods);
+        assertEquals("thread/resume", result.get("method"));
     }
 }

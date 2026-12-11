@@ -3,9 +3,11 @@ import {
   postJson,
   postJsonNoContent,
   postNoContent,
+  putJsonNoContentWithHeaders,
 } from '@/api/http'
 import type {
   AuthUser,
+  ChangePasswordInput,
   LoginInput,
   RegisterInput,
 } from '@/types/auth'
@@ -22,3 +24,6 @@ export const login = (input: LoginInput) =>
   postJson<AuthUser>('/auth/login', input)
 
 export const logout = () => postNoContent('/auth/logout')
+
+export const changePassword = (input: ChangePasswordInput) =>
+  putJsonNoContentWithHeaders('/auth/password', input)

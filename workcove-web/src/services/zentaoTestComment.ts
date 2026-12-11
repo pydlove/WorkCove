@@ -1,18 +1,19 @@
 import { appendZentaoTestComment } from '@/api/zentao'
+import type { ZentaoBug } from '@/types/zentao'
 import type { ZentaoTestResult } from '@/types/zentaoTest'
 
 export async function publishZentaoTestResultComment(
   result: ZentaoTestResult,
   options: { force?: boolean } = {},
-) {
+): Promise<{
+  alreadyExists: boolean
+  screenshotsUploaded: boolean
+  bug: ZentaoBug
+  result: ZentaoTestResult
+}> {
+  void options
   if (result.status !== 'passed') {
     throw new Error('只有测试通过的 Codex 结果才能回写禅道')
-  }
-  if (result.zentaoNoteAt && !options.force) {
-    return {
-      alreadyExists: true,
-      result,
-    }
   }
   const response = await appendZentaoTestComment(result.bugId, {
     workspaceId: result.workspaceId,
@@ -27,6 +28,8 @@ export async function publishZentaoTestResultComment(
   })
   return {
     alreadyExists: response.alreadyExists,
+    screenshotsUploaded: response.screenshotsUploaded,
+    bug: response.bug,
     result: {
       ...result,
       zentaoNoteAt: new Date().toISOString(),

@@ -831,16 +831,6 @@ function folderDescription(role: MailFolderRole) {
   min-height: var(--control-md);
 }
 
-.mail-rules-spin {
-  animation: mail-rules-spin 800ms linear infinite;
-}
-
-@keyframes mail-rules-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (max-width: 620px) {
   .mail-rules {
     padding-right: var(--space-4);

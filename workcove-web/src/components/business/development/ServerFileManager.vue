@@ -40,6 +40,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   notify: [message: string]
+  connected: []
 }>()
 
 const MAX_TRANSFER_BYTES = 200 * 1024 * 1024
@@ -55,6 +56,7 @@ const creatingFolder = ref(false)
 const newFolderName = ref('')
 const pendingDelete = ref<RemoteFile | null>(null)
 const deleting = ref(false)
+let connectedEmitted = false
 
 const breadcrumbs = computed(() => {
   const parts = currentPath.value.split('/').filter(Boolean)
@@ -86,6 +88,10 @@ async function loadFiles(path = currentPath.value) {
       path,
     )
     currentPath.value = path
+    if (!connectedEmitted) {
+      connectedEmitted = true
+      emit('connected')
+    }
   } catch (error) {
     errorMessage.value = errorText(error)
   } finally {

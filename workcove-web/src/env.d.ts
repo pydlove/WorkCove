@@ -23,6 +23,8 @@ interface EmbeddedBrowserTabState {
   id: string
   url: string
   title: string
+  pinned: boolean
+  faviconUrl: string
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
@@ -59,6 +61,10 @@ interface EmbeddedBrowserCredentialFillRequest {
 interface EmbeddedBrowserCredentialFillResult {
   filledUsername: boolean
   filledPassword: boolean
+  submitted?: boolean
+  loginAdvanced?: boolean
+  loginError?: string
+  passwordFieldVisible?: boolean
   url: string
   active: boolean
   title: string
@@ -123,7 +129,25 @@ interface WorkCoveDesktopBridge {
     targetPath: string,
     roots: string[],
   ) => Promise<string>
+  showWorkFileInFolder: (
+    targetPath: string,
+    roots: string[],
+  ) => Promise<string>
+  copyText: (value: string) => Promise<string>
+  saveMailAttachment: (payload: {
+    filename: string
+    data: ArrayBuffer
+    saveAs: boolean
+  }) => Promise<{
+    canceled: boolean
+    path: string
+    error: string
+  }>
   openWithIdea: (targetPath: string) => Promise<string>
+  previewLocalImage: (targetPath: string) => Promise<{
+    dataUrl: string
+    error: string
+  }>
   revertCodexFileChanges: (
     payload: CodexFileChangeRevertInput,
   ) => Promise<string>
@@ -131,16 +155,21 @@ interface WorkCoveDesktopBridge {
   forceQuitApplication: (targetPath: string) => Promise<string>
   openExternal: (targetUrl: string) => Promise<string>
   openEmbeddedBrowser: (targetUrl: string) => Promise<string>
+  getEmbeddedBrowserState: () => Promise<EmbeddedBrowserState>
   newEmbeddedBrowserTab: (targetUrl?: string) => Promise<string>
   activateEmbeddedBrowserTab: (tabId: string) => Promise<string>
   closeEmbeddedBrowserTab: (
     tabId: string,
   ) => Promise<{ closedAll: boolean }>
+  showEmbeddedBrowserTabMenu: (tabId: string) => Promise<string>
   navigateEmbeddedBrowser: (
     targetUrl: string,
     tabId?: string,
   ) => Promise<string>
   setEmbeddedBrowserBounds: (bounds: EmbeddedBrowserBounds) => void
+  showAutomationBrowser: (bounds: EmbeddedBrowserBounds) => Promise<void>
+  hideAutomationBrowser: () => Promise<void>
+  setAutomationBrowserBounds: (bounds: EmbeddedBrowserBounds) => void
   backEmbeddedBrowser: (tabId?: string) => Promise<void>
   forwardEmbeddedBrowser: (tabId?: string) => Promise<void>
   reloadEmbeddedBrowser: (tabId?: string) => Promise<void>
@@ -149,6 +178,8 @@ interface WorkCoveDesktopBridge {
     origin: string
     username: string
     password: string
+    target?: 'embedded' | 'automation'
+    submit?: boolean
   }) => Promise<EmbeddedBrowserCredentialFillResult>
   completeEmbeddedBrowserCredentialFill: (payload: {
     requestId: string
@@ -158,6 +189,7 @@ interface WorkCoveDesktopBridge {
     message?: string
   }) => Promise<string>
   setEmbeddedBrowserVisible: (visible: boolean) => Promise<void>
+  refreshEmbeddedBrowserView: () => Promise<boolean>
   toggleEmbeddedBrowserFullscreen: () => Promise<boolean>
   showEmbeddedBrowserMenu: () => Promise<void>
   openEmbeddedBrowserExternal: (targetUrl: string) => Promise<void>
@@ -180,14 +212,24 @@ interface WorkCoveDesktopBridge {
     ) => void,
   ) => void
   offEmbeddedBrowserCredentialFillRequest: () => void
+  onAutomationBrowserCredentialFillRequest: (
+    callback: (
+      request: EmbeddedBrowserCredentialFillRequest,
+    ) => void,
+  ) => void
+  offAutomationBrowserCredentialFillRequest: () => void
   touchIdAvailable: () => Promise<boolean>
   touchIdStatus: (accountKey: string) => Promise<boolean>
   storeTouchIdSecret: (
     accountKey: string,
     secret: string,
   ) => Promise<void>
-  unlockTouchIdSecret: (accountKey: string) => Promise<string>
+  unlockTouchIdSecret: (
+    accountKey: string,
+    unlockMinutes: number,
+  ) => Promise<string>
   clearTouchIdSecret: (accountKey: string) => Promise<void>
+  resetTouchIdSession: (accountKey: string) => Promise<void>
 }
 
 interface Window {

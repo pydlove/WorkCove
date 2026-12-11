@@ -31,6 +31,7 @@ public interface CodexGateway {
             List<CodexAttachment> attachments,
             String model,
             String reasoningEffort,
+            String sandbox,
             List<String> writableRoots);
 
     Map<String, Object> steerTurn(

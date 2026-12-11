@@ -10,10 +10,34 @@ withDefaults(
     title: PRODUCT_NAME,
   },
 )
+
+async function toggleWindowSize(event: MouseEvent) {
+  const target = event.target
+  if (
+    target instanceof HTMLElement &&
+    target.closest('button, a, input, [data-no-window-drag]')
+  ) {
+    return
+  }
+  const desktop = window.workCoveDesktop
+  if (desktop) {
+    await desktop.toggleMaximize()
+    return
+  }
+  if (document.fullscreenElement) {
+    await document.exitFullscreen()
+  } else {
+    await document.documentElement.requestFullscreen()
+  }
+}
 </script>
 
 <template>
-  <header class="titlebar" data-tauri-drag-region>
+  <header
+    class="titlebar"
+    data-tauri-drag-region
+    @dblclick="toggleWindowSize"
+  >
     <div class="titlebar__leading" data-tauri-drag-region>
       <TrafficLights />
     </div>

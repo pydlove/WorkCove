@@ -36,6 +36,12 @@ export interface GitRepositoryStatus {
   conflictFiles: string[]
 }
 
+export interface GitRepositoryDiscovery {
+  status: GitRepositoryStatus
+  matchedCommits: GitCommitInfo[]
+  matchedFiles: string[]
+}
+
 export interface GitChangedFile {
   path: string
   indexStatus: string

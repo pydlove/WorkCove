@@ -8,6 +8,38 @@ export type ZentaoResolution =
   | 'willnotfix'
   | 'tostory'
 
+export type ZentaoBugPlatformStatus =
+  | 'pending_fix'
+  | 'fixing'
+  | 'fix_completed'
+  | 'pending_verification'
+  | 'verification_failed'
+  | 'verification_blocked'
+  | 'verified_completed'
+  | 'verified_resolved'
+  | 'not_bug_resolved'
+  | 'manual_required'
+
+export type ZentaoVerificationStatus =
+  | 'none'
+  | 'passed'
+  | 'failed'
+  | 'blocked'
+
+export type ZentaoVerificationVerdict =
+  | 'unknown'
+  | 'bug'
+  | 'not_bug'
+  | 'need_human'
+
+export type ZentaoNotBugResolution =
+  | 'bydesign'
+  | 'notrepro'
+  | 'duplicate'
+  | 'external'
+  | 'willnotfix'
+  | 'tostory'
+
 export interface ZentaoConnection {
   configured: boolean
   baseUrl: string
@@ -54,14 +86,19 @@ export interface ZentaoBug {
   openedBy: string
   openedDate: string
   assignedTo: string
+  resolvedBy: string
   active: boolean
   localDeleted: boolean
-  localResolved: boolean
-  localStatus: string
+  platformStatus: ZentaoBugPlatformStatus
+  verificationStatus: ZentaoVerificationStatus
+  verificationVerdict: ZentaoVerificationVerdict
+  verificationCompletedAt: string | null
   resolution: string
   solutionText: string | null
   reasonText: string | null
-  pushedAt: string | null
+  solutionCommentAt: string | null
+  verificationCommentAt: string | null
+  resolutionAt: string | null
   lastSyncedAt: string
 }
 
@@ -79,6 +116,28 @@ export interface ZentaoBuild {
   buildDate: string
   description: string
   scmRevision: string
+  bugIds: string[]
+  lastSyncedAt: string
+}
+
+export interface ZentaoStory {
+  id: number
+  remoteId: string
+  projectId: string
+  projectName: string
+  productId: string
+  productName: string
+  title: string
+  status: string
+  stage: string
+  priority: string
+  category: string
+  type: string
+  estimate: string
+  openedBy: string
+  openedDate: string
+  assignedTo: string
+  changedDate: string
   lastSyncedAt: string
 }
 
@@ -152,6 +211,27 @@ export interface ZentaoCreatedBuild {
   name: string
 }
 
+export interface ZentaoBuildPushResult {
+  remoteBuildId: string
+  remoteBugIds: string[]
+  message: string
+}
+
+export interface ZentaoBuildBugConflictResult {
+  remoteBuildId: string
+  buildName: string
+  remoteBugId: string
+  removedRemoteBuildIds: string[]
+  removedBuildNames: string[]
+  message: string
+}
+
+export interface ZentaoBuildBugManualVerification {
+  remoteBuildId: string
+  remoteBugId: string
+  passedAt: string
+}
+
 export interface ZentaoCreatedTestTask {
   remoteId: string
   name: string
@@ -160,6 +240,7 @@ export interface ZentaoCreatedTestTask {
 export interface ZentaoSyncResult {
   projects: number
   bugs: number
+  stories: number
   builds: number
   syncedAt: string
 }
@@ -174,5 +255,11 @@ export interface ZentaoResolveInput {
 export interface ZentaoLocalResolveInput {
   workspaceId: string
   solution: string
+  reason: string
+}
+
+export interface ZentaoNotBugInput {
+  workspaceId: string
+  resolution: ZentaoNotBugResolution
   reason: string
 }

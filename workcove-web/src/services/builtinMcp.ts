@@ -17,7 +17,8 @@ export const BUILTIN_MCP_CATALOG: BuiltinMcpDefinition[] = [
     description: '网页登录、页面操作、截图与下载',
     promptLines: [
       '使用 WorkCove Browser MCP（workcove_browser）操作客户端内置浏览器。',
-      '需要登录态时优先复用内置浏览器会话；涉及密码时使用密码库填充，不要让用户粘贴密码。',
+      '需要登录态时优先复用内置浏览器会话；出现登录表单时必须调用 browser_fill_credentials 从密码库自动匹配并填充，不要让用户粘贴密码。',
+      '不要使用 browser_type 输入密码；密码库锁定、验证码或二次验证时再请用户在可见的内置浏览器中完成。',
       '页面操作前先调用 browser_snapshot，下载后使用 browser_downloads 获取实际路径。',
     ],
     defaultPrompt: '请打开 WorkCove 内置浏览器，等待我继续输入要访问的网址。',

@@ -11,11 +11,13 @@ const props = withDefaults(
     pageSize?: number
     label?: string
     compact?: boolean
+    alwaysVisible?: boolean
   }>(),
   {
     pageSize: 15,
     label: '分页',
     compact: false,
+    alwaysVisible: false,
   },
 )
 
@@ -80,7 +82,7 @@ function goTo(page: number) {
 
 <template>
   <nav
-    v-if="total > pageSize"
+    v-if="total > 0 && (alwaysVisible || total > pageSize)"
     class="ui-pagination"
     :class="{ 'ui-pagination--compact': compact }"
     :aria-label="label"

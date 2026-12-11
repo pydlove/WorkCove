@@ -88,13 +88,20 @@ export function extractZentaoTestResult(
     response,
     PROBLEM_LABELS,
   )
-  const proof = extractLabeledSection(response, PROOF_LABELS)
+  const proofSection = extractLabeledSection(response, PROOF_LABELS)
+  const proof = proofSection
   return {
-    status: conclusionStatus(conclusion),
+    status: conclusionStatus(
+      conclusion || proofSection,
+    ),
     environment,
     problemDescription,
     proof: proof || (ALL_LABELS.every((label) => !response.includes(label))
       ? response.trim()
       : ''),
   }
+}
+
+export function zentaoTestResultPassed(response: string) {
+  return extractZentaoTestResult(response).status === 'passed'
 }

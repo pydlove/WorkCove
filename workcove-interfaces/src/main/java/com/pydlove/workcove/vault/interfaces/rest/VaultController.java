@@ -31,6 +31,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -512,15 +513,19 @@ public class VaultController {
             String username,
             String password,
             String url,
+            List<String> urls,
             String category,
             String notes) {
 
         private VaultService.VaultEntryInput toInput() {
+            List<String> normalizedUrls = new ArrayList<>();
+            if (urls != null) normalizedUrls.addAll(urls);
+            if (url != null && !url.isBlank()) normalizedUrls.add(url);
             return new VaultService.VaultEntryInput(
                     name,
                     username,
                     password,
-                    url,
+                    normalizedUrls,
                     category,
                     notes);
         }
@@ -532,6 +537,7 @@ public class VaultController {
             String name,
             String username,
             String url,
+            List<String> urls,
             String category,
             String notes,
             Instant updatedAt) {
@@ -544,6 +550,7 @@ public class VaultController {
                     entry.name(),
                     entry.username(),
                     entry.url(),
+                    entry.urls(),
                     entry.category(),
                     entry.notes(),
                     entry.updatedAt());

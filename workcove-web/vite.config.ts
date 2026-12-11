@@ -12,6 +12,10 @@ const apiTarget =
 const releaseInfoPath = fileURLToPath(
   new URL('../workcove-desktop/release-info.json', import.meta.url),
 )
+const releaseInfo = JSON.parse(
+  fs.readFileSync(releaseInfoPath, 'utf8'),
+)
+const devServerStartedAt = new Date().toISOString()
 const releaseInfoModuleId = 'virtual:workcove-release-info'
 const resolvedReleaseInfoModuleId = `\0${releaseInfoModuleId}`
 
@@ -25,18 +29,39 @@ function releaseInfoPlugin(): Plugin {
     },
     load(id) {
       if (id !== resolvedReleaseInfoModuleId) return null
-      const releaseInfo = JSON.parse(
-        fs.readFileSync(releaseInfoPath, 'utf8'),
-      )
+      const releaseCode =
+        process.env.WORKCOVE_RELEASE_CODE?.trim() ||
+        releaseInfo.releaseCode
       return [
         `export const version = ${JSON.stringify(releaseInfo.version)}`,
-        `export const releaseCode = ${JSON.stringify(releaseInfo.releaseCode)}`,
+        `export const releaseCode = ${JSON.stringify(releaseCode)}`,
       ].join('\n')
     },
     buildStart() {
       this.addWatchFile(releaseInfoPath)
     },
     configureServer(server) {
+      const releaseInfo = JSON.parse(
+        fs.readFileSync(releaseInfoPath, 'utf8'),
+      )
+      server.middlewares.use('/version.json', (_request, response) => {
+        response.statusCode = 200
+        response.setHeader(
+          'Content-Type',
+          'application/json; charset=utf-8',
+        )
+        response.setHeader('Cache-Control', 'no-store')
+        response.end(
+          JSON.stringify({
+            service: 'workcove-dev-frontend',
+            version: releaseInfo.version,
+            releaseCode:
+              process.env.WORKCOVE_RELEASE_CODE?.trim() ||
+              releaseInfo.releaseCode,
+            startedAt: devServerStartedAt,
+          }),
+        )
+      })
       server.watcher.add(releaseInfoPath)
       server.watcher.on('change', (file) => {
         if (path.resolve(file) === releaseInfoPath) {

@@ -54,10 +54,17 @@ management:
 
 workcove:
   home: ${WORKCOVE_HOME:${user.home}/.workcove}
+  version: ${WORKCOVE_VERSION:0.2.8}
+  release-code: ${WORKCOVE_RELEASE_CODE:}
   releases:
     downloads-dir: ${WORKCOVE_RELEASES_DIR:${workcove.home}/downloads}
   codex:
     attachments-dir: ${WORKCOVE_ATTACHMENTS_DIR:${java.io.tmpdir}/workcove/codex-attachments}
+  dsh:
+    executable: ${WORKCOVE_DSH_EXECUTABLE:}
+    sessions-dir: ${WORKCOVE_DSH_SESSIONS_DIR:${workcove.home}/dsh}
+  claude-code:
+    executable: ${WORKCOVE_CLAUDE_EXECUTABLE:}
   zentao-test-evidence-dir: ${WORKCOVE_TEST_EVIDENCE_DIR:${workcove.home}/zentao-test-evidence}
   web:
     allowed-origins: ${WORKCOVE_WEB_ALLOWED_ORIGINS:http://127.0.0.1:32581,http://localhost:32581}
@@ -65,6 +72,11 @@ workcove:
     mode: ${WORKCOVE_MAIL_MODE:log}
     trust-store: ${WORKCOVE_MAIL_TRUST_STORE:${workcove.home}/mail-truststore.p12}
     trust-store-password: ${WORKCOVE_MAIL_TRUST_STORE_PASSWORD:workcove-mail-trust}
+    remote-operations:
+      enabled: ${WORKCOVE_MAIL_REMOTE_OPERATIONS_ENABLED:true}
+      poll-interval-ms: ${WORKCOVE_MAIL_REMOTE_OPERATION_POLL_INTERVAL_MS:3000}
+      initial-delay-ms: ${WORKCOVE_MAIL_REMOTE_OPERATION_INITIAL_DELAY_MS:5000}
+      batch-size: ${WORKCOVE_MAIL_REMOTE_OPERATION_BATCH_SIZE:20}
   auth:
     cookie-name: ${WORKCOVE_AUTH_COOKIE_NAME:workcove_session}
     cookie-secure: ${WORKCOVE_AUTH_COOKIE_SECURE:false}

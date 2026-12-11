@@ -17,13 +17,23 @@
         <result property="hostKeyAlgorithm" column="host_key_algorithm"/>
         <result property="hostKeyFingerprint" column="host_key_fingerprint"/>
         <result property="hostKeyPublicKey" column="host_key_public_key"/>
+        <result property="inventoryOperatingSystem" column="inventory_operating_system"/>
+        <result property="inventoryArchitecture" column="inventory_architecture"/>
+        <result property="inventoryCpuModel" column="inventory_cpu_model"/>
+        <result property="inventoryCpuCores" column="inventory_cpu_cores"/>
+        <result property="inventoryMemoryBytes" column="inventory_memory_bytes"/>
+        <result property="inventoryDiskBytes" column="inventory_disk_bytes"/>
+        <result property="inventoryProbedAt" column="inventory_probed_at"/>
         <result property="createdAt" column="created_at"/>
         <result property="updatedAt" column="updated_at"/>
     </resultMap>
 
     <sql id="serverColumns">
         id, owner_id, workspace_id, name, host, port, username, password_ciphertext,
-        host_key_algorithm, host_key_fingerprint, host_key_public_key, created_at, updated_at
+        host_key_algorithm, host_key_fingerprint, host_key_public_key,
+        inventory_operating_system, inventory_architecture, inventory_cpu_model, inventory_cpu_cores,
+        inventory_memory_bytes, inventory_disk_bytes, inventory_probed_at,
+        created_at, updated_at
     </sql>
 
     <select id="findByOwnerIdAndWorkspaceId"
@@ -59,6 +69,13 @@
             host_key_algorithm,
             host_key_fingerprint,
             host_key_public_key,
+            inventory_operating_system,
+            inventory_architecture,
+            inventory_cpu_model,
+            inventory_cpu_cores,
+            inventory_memory_bytes,
+            inventory_disk_bytes,
+            inventory_probed_at,
             created_at,
             updated_at
         )
@@ -73,6 +90,13 @@
             #{hostKeyAlgorithm},
             #{hostKeyFingerprint},
             #{hostKeyPublicKey},
+            #{inventoryOperatingSystem},
+            #{inventoryArchitecture},
+            #{inventoryCpuModel},
+            #{inventoryCpuCores},
+            #{inventoryMemoryBytes},
+            #{inventoryDiskBytes},
+            #{inventoryProbedAt},
             #{createdAt},
             #{updatedAt}
         )
@@ -90,6 +114,13 @@
             host_key_algorithm = #{hostKeyAlgorithm},
             host_key_fingerprint = #{hostKeyFingerprint},
             host_key_public_key = #{hostKeyPublicKey},
+            inventory_operating_system = #{inventoryOperatingSystem},
+            inventory_architecture = #{inventoryArchitecture},
+            inventory_cpu_model = #{inventoryCpuModel},
+            inventory_cpu_cores = #{inventoryCpuCores},
+            inventory_memory_bytes = #{inventoryMemoryBytes},
+            inventory_disk_bytes = #{inventoryDiskBytes},
+            inventory_probed_at = #{inventoryProbedAt},
             updated_at = #{updatedAt}
         WHERE id = #{id}
           AND owner_id = #{ownerId}

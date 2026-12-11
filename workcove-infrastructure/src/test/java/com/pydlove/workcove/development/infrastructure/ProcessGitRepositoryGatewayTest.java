@@ -78,6 +78,92 @@ class ProcessGitRepositoryGatewayTest {
     }
 
     @Test
+    void locatesRepositoryFromAnExistingOrDeletedChangedFile() throws Exception {
+        initializeRepository();
+        Path changedFile = temporaryDirectory.resolve("src/example.txt");
+        Files.createDirectories(changedFile.getParent());
+        Files.writeString(changedFile, "initial");
+        runGit(temporaryDirectory, "add", "src/example.txt");
+        runGit(temporaryDirectory, "commit", "-m", "Initial commit");
+
+        assertEquals(
+                temporaryDirectory.toRealPath().toString(),
+                gateway.inspect(changedFile.toString()).rootPath());
+
+        Files.delete(changedFile);
+        assertEquals(
+                temporaryDirectory.toRealPath().toString(),
+                gateway.inspect(changedFile.toString()).rootPath());
+    }
+
+    @Test
+    void discoversNestedRepositoryByCommitKeywordAndFiles() throws Exception {
+        Path workspace = temporaryDirectory.resolve("workspace");
+        Path repository = workspace.resolve("app-audit-frontend");
+        Files.createDirectories(repository);
+        runGit(repository, "init", "-b", "feature");
+        runGit(repository, "config", "user.name", "WorkCove Test");
+        runGit(
+                repository,
+                "config",
+                "user.email",
+                "workcove-test@example.com");
+        Path source = repository.resolve("src/fix.js");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "fixed");
+        runGit(repository, "add", "src/fix.js");
+        runGit(repository, "commit", "-m", "fix(31958): refresh alarm list");
+
+        var discovered = gateway.discover(
+                workspace.toString(),
+                "31958");
+
+        assertEquals(1, discovered.size());
+        assertEquals(
+                repository.toRealPath().toString(),
+                discovered.get(0).status().rootPath());
+        assertEquals(
+                "fix(31958): refresh alarm list",
+                discovered.get(0).matchedCommits().get(0).subject());
+        assertEquals(
+                List.of("src/fix.js"),
+                discovered.get(0).matchedFiles());
+    }
+
+    @Test
+    void discoversUnnumberedCommitByBugTitleOverlap() throws Exception {
+        Path repository = temporaryDirectory.resolve("app_audit");
+        Files.createDirectories(repository);
+        runGit(repository, "init", "-b", "feature");
+        runGit(repository, "config", "user.name", "WorkCove Test");
+        runGit(
+                repository,
+                "config",
+                "user.email",
+                "workcove-test@example.com");
+        Path source = repository.resolve("AlarmRecordHandler.java");
+        Files.writeString(source, "fixed");
+        runGit(repository, "add", "AlarmRecordHandler.java");
+        runGit(
+                repository,
+                "commit",
+                "-m",
+                "fix(00000): 完善告警事件结果与命中证据");
+
+        var discovered = gateway.discover(
+                temporaryDirectory.toString(),
+                "31926 命中规则防护措施修改以后，产生的告警事件结果没有同步更新");
+
+        assertEquals(1, discovered.size());
+        assertEquals(
+                "fix(00000): 完善告警事件结果与命中证据",
+                discovered.get(0).matchedCommits().get(0).subject());
+        assertEquals(
+                List.of("AlarmRecordHandler.java"),
+                discovered.get(0).matchedFiles());
+    }
+
+    @Test
     void listsAndManagesBranchesCommitsAndHistory() throws Exception {
         initializeRepository();
         Files.writeString(temporaryDirectory.resolve("tracked.txt"), "initial");

@@ -34,6 +34,7 @@ import type {
   ShortcutMode,
   WebsiteShortcut,
 } from '@/types/shortcut'
+import type { UiDialogStacking } from '@/types/ui'
 import { fileToSquareWebp } from '@/utils/image'
 
 const props = withDefaults(
@@ -42,10 +43,20 @@ const props = withDefaults(
     shortcut?: WebsiteShortcut | ApplicationShortcut | null
     categories?: string[]
     defaultCategory?: string
+    initialName?: string
+    initialTarget?: string
+    titleOverride?: string
+    descriptionOverride?: string
+    stacking?: UiDialogStacking
   }>(),
   {
     categories: () => [],
     defaultCategory: DEFAULT_WEBSITE_CATEGORY,
+    initialName: '',
+    initialTarget: '',
+    titleOverride: '',
+    descriptionOverride: '',
+    stacking: 'default',
   },
 )
 
@@ -58,12 +69,14 @@ const emit = defineEmits<{
 const isWebsite = computed(() => props.mode === 'website')
 const isEditing = computed(() => Boolean(props.shortcut))
 const dialogTitle = computed(() => {
+  if (props.titleOverride) return props.titleOverride
   if (isEditing.value) {
     return isWebsite.value ? '编辑常用网址' : '编辑应用'
   }
   return isWebsite.value ? '添加常用网址' : '添加应用'
 })
 const dialogDescription = computed(() => {
+  if (props.descriptionOverride) return props.descriptionOverride
   if (isWebsite.value) {
     return '添加后可从工作台直接打开；图标会优先从网站自动获取。'
   }
@@ -117,11 +130,11 @@ const removalTarget = computed(() =>
 )
 
 function syncForm() {
-  form.name = props.shortcut?.name ?? ''
+  form.name = props.shortcut?.name ?? props.initialName
   form.target =
     props.shortcut && 'url' in props.shortcut
       ? props.shortcut.url
-      : props.shortcut?.path ?? ''
+      : props.shortcut?.path ?? props.initialTarget
   form.category =
     props.shortcut && 'category' in props.shortcut
       ? props.shortcut.category
@@ -139,7 +152,13 @@ function syncForm() {
 }
 
 watch(
-  () => [props.mode, props.shortcut] as const,
+  () =>
+    [
+      props.mode,
+      props.shortcut,
+      props.initialName,
+      props.initialTarget,
+    ] as const,
   syncForm,
   { immediate: true },
 )
@@ -270,6 +289,7 @@ function confirmRemoveShortcut() {
     :description="dialogDescription"
     :initial-focus="`#shortcut-name-${mode}`"
     :suspended="confirmingRemove"
+    :stacking="stacking"
     height="auto"
     @close="emit('close')"
   >
@@ -444,6 +464,7 @@ function confirmRemoveShortcut() {
     :title="removalTitle"
     :description="removalDescription"
     :confirm-label="isWebsite ? '删除' : '删除记录'"
+    :stacking="stacking"
     @close="confirmingRemove = false"
     @confirm="confirmRemoveShortcut"
   >

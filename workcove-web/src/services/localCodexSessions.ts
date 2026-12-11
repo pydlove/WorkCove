@@ -138,7 +138,7 @@ function loadShardedSessions(email: string) {
   return index
     .filter((id): id is string => typeof id === 'string')
     .map((id) =>
-      normalizeSession(
+      normalizeLocalCodexSession(
         readUserScopedValue<unknown>(codexSessionStateKey(id), email),
       ),
     )
@@ -148,11 +148,13 @@ function loadShardedSessions(email: string) {
 function normalizeSessions(value: unknown): CodexSession[] {
   if (!Array.isArray(value)) return []
   return value
-    .map((session) => normalizeSession(session))
+    .map((session) => normalizeLocalCodexSession(session))
     .filter((session): session is CodexSession => Boolean(session))
 }
 
-function normalizeSession(value: unknown): CodexSession | null {
+export function normalizeLocalCodexSession(
+  value: unknown,
+): CodexSession | null {
   if (!value || typeof value !== 'object') return null
   const session = value as Partial<CodexSession>
   if (
@@ -193,6 +195,9 @@ function normalizeSession(value: unknown): CodexSession | null {
         ? session.workspaceId
         : DEFAULT_WORKSPACE_ID,
     unread: Boolean(session.unread),
+    archived: Boolean(session.archived),
+    archivedAt:
+      typeof session.archivedAt === 'string' ? session.archivedAt : null,
     tasks: session.tasks
       .map((task) => normalizeTask(task))
       .filter((task): task is CodexTask => Boolean(task)),

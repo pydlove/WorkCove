@@ -116,6 +116,10 @@ test('resolves the website and vault credential for the current user', async () 
           name: '能力集管理员',
           username: 'admin',
           url: 'http://172.16.32.34:8087/index.html',
+          urls: [
+            'https://example.com/another-site',
+            'http://172.16.32.34:8087/index.html',
+          ],
         },
       ],
       websites[0],

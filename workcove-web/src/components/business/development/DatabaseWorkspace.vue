@@ -35,6 +35,7 @@ import mysqlIcon from '@/assets/integrations/mysql.svg'
 import { usePagination } from '@/composables/usePagination'
 import { useDatabaseStore } from '@/stores/useDatabaseStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type {
   DatabaseColumn,
   DatabaseConnection,
@@ -45,6 +46,11 @@ import type {
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const databases = useDatabaseStore()
@@ -88,7 +94,7 @@ const filteredConnections = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase('zh-CN')
   if (!query) return databases.connections
   return databases.connections.filter((connection) =>
-    `${connection.name} ${connection.host} ${connection.port} ${connection.databaseName}`
+    `${connection.name} ${connection.type} ${connection.host} ${connection.port} ${connection.databaseName} ${connection.username}`
       .toLocaleLowerCase('zh-CN')
       .includes(query),
   )
@@ -136,6 +142,26 @@ const dangerousQuery = computed(
   () =>
     Boolean(sql.value.trim()) &&
     !/^\s*(select|show|describe|desc|explain)\b/i.test(sql.value),
+)
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    searchQuery.value = request.text
+    const targetId = Number(request.targetId)
+    if (
+      Number.isFinite(targetId) &&
+      databases.connections.some(
+        (connection) => connection.id === targetId,
+      )
+    ) {
+      selectedId.value = targetId
+    }
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
 )
 
 watch(
@@ -1213,7 +1239,12 @@ async function copyIdentifier(
   display: grid;
   min-height: 620px;
   grid-template-columns: 270px minmax(0, 1fr);
-  gap: var(--space-3);
+  gap: 0;
+  overflow: hidden;
+  background: var(--canvas-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  box-shadow: var(--shadow-panel);
 }
 
 .database-layout--collapsed {
@@ -1224,15 +1255,16 @@ async function copyIdentifier(
 .database-query {
   min-width: 0;
   overflow: hidden;
-  background: var(--canvas-raised);
-  border: 1px solid var(--line-soft);
-  border-radius: 9px;
-  box-shadow: var(--shadow-panel);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .database-connections {
   display: flex;
   flex-direction: column;
+  border-right: 1px solid var(--line-soft);
 }
 
 .database-connections__header {
@@ -2180,6 +2212,13 @@ async function copyIdentifier(
   .database-connections {
     max-height: 320px;
     overflow-y: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .database-layout--collapsed .database-connections {
+    border-right: 1px solid var(--line-soft);
+    border-bottom: 0;
   }
 
   .database-query__header {

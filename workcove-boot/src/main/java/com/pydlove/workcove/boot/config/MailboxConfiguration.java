@@ -2,9 +2,11 @@ package com.pydlove.workcove.boot.config;
 
 import com.pydlove.workcove.development.domain.port.CredentialCipher;
 import com.pydlove.workcove.mail.application.MailService;
+import com.pydlove.workcove.mail.application.MailContactService;
 import com.pydlove.workcove.mail.domain.port.MailGateway;
 import com.pydlove.workcove.mail.domain.repository.MailAccountRepository;
 import com.pydlove.workcove.mail.domain.repository.MailCacheRepository;
+import com.pydlove.workcove.mail.domain.repository.MailContactRepository;
 import com.pydlove.workcove.mail.domain.repository.MailRuleRepository;
 import com.pydlove.workcove.mail.infrastructure.JakartaMailGateway;
 import com.pydlove.workcove.identity.infrastructure.mail.WorkCoveMailTls;
@@ -12,6 +14,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import javax.net.ssl.SSLSocketFactory;
 import java.nio.file.Files;
@@ -20,6 +23,17 @@ import java.time.Clock;
 
 @Configuration
 public class MailboxConfiguration {
+
+    @Bean(name = "mailRemoteOperationTaskScheduler")
+    public ThreadPoolTaskScheduler mailRemoteOperationTaskScheduler() {
+        ThreadPoolTaskScheduler scheduler =
+                new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(1);
+        scheduler.setThreadNamePrefix("mail-remote-operation-");
+        scheduler.setWaitForTasksToCompleteOnShutdown(true);
+        scheduler.setAwaitTerminationSeconds(15);
+        return scheduler;
+    }
 
     @Bean
     public MailGateway mailGateway(
@@ -69,6 +83,17 @@ public class MailboxConfiguration {
                 ruleRepository,
                 gateway,
                 credentialCipher,
+                clock);
+    }
+
+    @Bean
+    public MailContactService mailContactService(
+            MailContactRepository contactRepository,
+            MailAccountRepository accountRepository,
+            @Qualifier("clock") Clock clock) {
+        return new MailContactService(
+                contactRepository,
+                accountRepository,
                 clock);
     }
 }

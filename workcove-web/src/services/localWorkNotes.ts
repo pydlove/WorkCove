@@ -4,6 +4,7 @@ import {
 } from '@/services/userScopedStorage'
 import type { WorkNote } from '@/types/workNote'
 import { DEFAULT_WORKSPACE_ID } from '@/types/workspace'
+import { normalizeWorkNoteImages } from '@/utils/workNoteImages'
 
 const STORAGE_KEY = 'workcove.work-notes.v1'
 
@@ -23,11 +24,12 @@ function normalizeTags(value: unknown) {
 function normalizeNote(value: unknown): WorkNote | null {
   if (!value || typeof value !== 'object') return null
   const note = value as Partial<WorkNote>
+  const images = normalizeWorkNoteImages(note.images)
   if (
     typeof note.id !== 'string' ||
     typeof note.title !== 'string' ||
     typeof note.content !== 'string' ||
-    !note.content.trim()
+    (!note.content.trim() && images.length === 0)
   ) {
     return null
   }
@@ -46,6 +48,7 @@ function normalizeNote(value: unknown): WorkNote | null {
     pinned: Boolean(note.pinned),
     archived: Boolean(note.archived),
     tags: normalizeTags(note.tags),
+    images,
     createdAt:
       typeof note.createdAt === 'string'
         ? note.createdAt

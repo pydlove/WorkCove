@@ -49,6 +49,9 @@ if (
 ) {
   run('pnpm', ['build'], {
     cwd: path.join(projectDirectory, 'workcove-web'),
+    env: {
+      WORKCOVE_RELEASE_CODE: releaseCode,
+    },
   })
 }
 const configuredBackendJar = process.env.WORKCOVE_BACKEND_JAR?.trim()

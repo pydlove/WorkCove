@@ -5,6 +5,8 @@ import {
   Bot,
   Check,
   Clock3,
+  ImagePlus,
+  Maximize2,
   NotebookPen,
   Pin,
   Plus,
@@ -25,6 +27,7 @@ import {
 
 import UiButton from '@/components/ui/UiButton.vue'
 import UiConfirmDialog from '@/components/ui/UiConfirmDialog.vue'
+import UiDialog from '@/components/ui/UiDialog.vue'
 import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiPagination from '@/components/ui/UiPagination.vue'
@@ -34,10 +37,16 @@ import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useWorkNoteStore } from '@/stores/useWorkNoteStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type {
   WorkNote,
   WorkNoteFilter,
+  WorkNoteImage,
 } from '@/types/workNote'
+import {
+  MAX_WORK_NOTE_IMAGES,
+  MAX_WORK_NOTE_IMAGE_DATA_URL_LENGTH,
+} from '@/utils/workNoteImages'
 
 type SaveState = 'idle' | 'saving' | 'saved'
 type NoteToggleField =
@@ -55,6 +64,11 @@ interface TimelineGroup {
 const emit = defineEmits<{
   notify: [message: string]
   sendToCodex: [note: WorkNote]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const auth = useAuthStore()
@@ -76,9 +90,13 @@ const contextMenuNote = ref<WorkNote | null>(null)
 const noteContextMenuX = ref(0)
 const noteContextMenuY = ref(0)
 const contentInput = ref<HTMLTextAreaElement | null>(null)
+const imageInput = ref<HTMLInputElement | null>(null)
 const tagInput = ref<InstanceType<typeof UiInput> | null>(null)
+const imageImporting = ref(false)
+const imagePreview = ref<WorkNoteImage | null>(null)
 let saveTimer: number | null = null
 let draftDirty = false
+const MAX_SOURCE_IMAGE_BYTES = 25 * 1024 * 1024
 
 const draft = reactive({
   title: '',
@@ -89,6 +107,7 @@ const draft = reactive({
   pinned: false,
   archived: false,
   tags: [] as string[],
+  images: [] as WorkNoteImage[],
   createdAt: '',
   updatedAt: '',
 })
@@ -185,8 +204,10 @@ const activeNote = computed(() =>
   workspaceNotes.value.find((note) => note.id === activeNoteId.value),
 )
 const hasEditor = computed(() => creating.value || Boolean(activeNote.value))
-const canPersist = computed(() => Boolean(draft.content.trim()))
-const characterCount = computed(() => draft.content.length)
+const canPersist = computed(
+  () => Boolean(draft.content.trim()) || draft.images.length > 0,
+)
+const canSendToCodex = computed(() => Boolean(draft.content.trim()))
 const saveStatusText = computed(() => {
   if (!hasEditor.value) return ''
   if (saveState.value === 'saving') return '保存中…'
@@ -246,6 +267,18 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    selectedTag.value = ''
+    searchQuery.value = request.text
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
+)
+
 function resetDraft() {
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer)
@@ -261,6 +294,7 @@ function resetDraft() {
     pinned: false,
     archived: false,
     tags: [],
+    images: [],
     createdAt: '',
     updatedAt: '',
   })
@@ -286,6 +320,7 @@ function loadDraft(note: WorkNote) {
     pinned: note.pinned,
     archived: note.archived,
     tags: [...note.tags],
+    images: [...note.images],
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,
   })
@@ -346,6 +381,7 @@ function commitDraft() {
       pinned: draft.pinned,
       archived: draft.archived,
       tags: draft.tags,
+      images: draft.images,
     })
     if (!note) return null
     activeNoteId.value = note.id
@@ -353,6 +389,7 @@ function commitDraft() {
     draft.title = note.titleAuto ? '' : note.title
     draft.titleAuto = note.titleAuto
     draft.tags = [...note.tags]
+    draft.images = [...note.images]
     draft.createdAt = note.createdAt
     draft.updatedAt = note.updatedAt
     saveState.value = 'saved'
@@ -378,7 +415,10 @@ function flushDraft() {
 
 function sendCurrentNoteToCodex() {
   const note = flushDraft() ?? activeNote.value
-  if (!note || !note.content.trim()) return
+  if (!note?.content.trim()) {
+    emit('notify', '图片速记需要至少一段文字才能交给 Codex')
+    return
+  }
   emit('sendToCodex', note)
 }
 
@@ -479,6 +519,182 @@ function removeTag(tag: string) {
   draftDirty = true
   commitDraft()
   void nextTick(ensureSelection)
+}
+
+function chooseNoteImages() {
+  if (draft.images.length >= MAX_WORK_NOTE_IMAGES) {
+    emit('notify', `每条速记最多添加 ${MAX_WORK_NOTE_IMAGES} 张图片`)
+    return
+  }
+  imageInput.value?.click()
+}
+
+function handleImageInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  void addNoteImages(files)
+}
+
+function handleContentPaste(event: ClipboardEvent) {
+  const files = [...(event.clipboardData?.items ?? [])]
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file))
+  if (files.length === 0) return
+  event.preventDefault()
+  void addNoteImages(files)
+}
+
+function handleContentDrop(event: DragEvent) {
+  const files = [...(event.dataTransfer?.files ?? [])].filter((file) =>
+    file.type.startsWith('image/'),
+  )
+  if (files.length === 0) return
+  event.preventDefault()
+  void addNoteImages(files)
+}
+
+async function addNoteImages(files: File[]) {
+  if (imageImporting.value || files.length === 0) return
+  const remaining = MAX_WORK_NOTE_IMAGES - draft.images.length
+  if (remaining <= 0) {
+    emit('notify', `每条速记最多添加 ${MAX_WORK_NOTE_IMAGES} 张图片`)
+    return
+  }
+  imageImporting.value = true
+  const added: WorkNoteImage[] = []
+  let failed = 0
+  try {
+    for (const file of files.slice(0, remaining)) {
+      try {
+        added.push(await prepareNoteImage(file))
+      } catch {
+        failed += 1
+      }
+    }
+    if (added.length > 0) {
+      draft.images = [...draft.images, ...added]
+      draftDirty = true
+      commitDraft()
+      emit('notify', `已添加 ${added.length} 张图片`)
+    }
+    if (files.length > remaining) {
+      emit('notify', `超出数量限制，仅添加前 ${remaining} 张图片`)
+    }
+    if (failed > 0) {
+      emit('notify', `${failed} 张图片无法读取或压缩后仍过大`)
+    }
+  } finally {
+    imageImporting.value = false
+  }
+}
+
+async function prepareNoteImage(file: File): Promise<WorkNoteImage> {
+  if (
+    !/^image\/(?:png|jpeg|webp|gif|bmp)$/i.test(file.type) ||
+    file.size <= 0
+  ) {
+    throw new Error('不支持的图片格式')
+  }
+  if (file.size > MAX_SOURCE_IMAGE_BYTES) {
+    throw new Error('图片原文件过大')
+  }
+
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const image = await loadImageElement(objectUrl)
+    const attempts = [
+      { maxDimension: 1800, quality: 0.9 },
+      { maxDimension: 1400, quality: 0.84 },
+      { maxDimension: 1100, quality: 0.78 },
+      { maxDimension: 900, quality: 0.72 },
+    ]
+    for (const attempt of attempts) {
+      const rendered = renderImageDataUrl(
+        image,
+        attempt.maxDimension,
+        attempt.quality,
+      )
+      if (
+        rendered.dataUrl.length <=
+        MAX_WORK_NOTE_IMAGE_DATA_URL_LENGTH
+      ) {
+        return {
+          id: window.crypto.randomUUID(),
+          name:
+            file.name.trim() ||
+            `粘贴图片-${new Date()
+              .toISOString()
+              .replace(/[:.]/g, '-')}.webp`,
+          dataUrl: rendered.dataUrl,
+          width: rendered.width,
+          height: rendered.height,
+          size: dataUrlByteLength(rendered.dataUrl),
+        }
+      }
+    }
+    throw new Error('图片压缩后仍然过大')
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+function loadImageElement(src: string) {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image()
+    image.decoding = 'async'
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('无法读取图片'))
+    image.src = src
+  })
+}
+
+function renderImageDataUrl(
+  image: HTMLImageElement,
+  maxDimension: number,
+  quality: number,
+) {
+  const scale = Math.min(
+    1,
+    maxDimension / Math.max(image.naturalWidth, image.naturalHeight),
+  )
+  const width = Math.max(1, Math.round(image.naturalWidth * scale))
+  const height = Math.max(1, Math.round(image.naturalHeight * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('无法处理图片')
+  context.drawImage(image, 0, 0, width, height)
+  return {
+    dataUrl: canvas.toDataURL('image/webp', quality),
+    width,
+    height,
+  }
+}
+
+function dataUrlByteLength(value: string) {
+  const payload = value.slice(value.indexOf(',') + 1)
+  const padding = payload.endsWith('==')
+    ? 2
+    : payload.endsWith('=')
+      ? 1
+      : 0
+  return Math.max(0, Math.floor((payload.length * 3) / 4) - padding)
+}
+
+function removeDraftImage(imageId: string) {
+  if (
+    draft.images.length === 1 &&
+    !draft.content.trim()
+  ) {
+    emit('notify', '速记至少需要保留一段文字或一张图片')
+    return
+  }
+  draft.images = draft.images.filter((image) => image.id !== imageId)
+  draftDirty = true
+  commitDraft()
 }
 
 function closeNoteContextMenu() {
@@ -690,11 +906,15 @@ function noteExcerpt(note: WorkNote) {
     showsTitleInBody
       ? lines.slice(firstContentIndex + 1).join('\n')
       : note.content
-  return body
+  const excerpt = body
     .replace(/^#+\s*/gm, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 180)
+  if (excerpt) return excerpt
+  return note.images.length > 0
+    ? `包含 ${note.images.length} 张图片`
+    : ''
 }
 
 function noteMeta(value: string) {
@@ -706,6 +926,14 @@ function noteMeta(value: string) {
     minute: '2-digit',
     hour12: false,
   }).format(new Date(value))
+}
+
+function formatImageSize(size: number) {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) {
+    return `${(size / 1024).toFixed(0)} KB`
+  }
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
 }
 
 onMounted(() => {
@@ -829,6 +1057,19 @@ defineExpose({ startComposer })
                 >
                   {{ noteExcerpt(note) }}
                 </span>
+                <span
+                  v-if="note.images.length > 0"
+                  class="note-list-item__image"
+                >
+                  <img
+                    :src="note.images[0].dataUrl"
+                    alt=""
+                    loading="lazy"
+                  />
+                  <span v-if="note.images.length > 1">
+                    +{{ note.images.length - 1 }}
+                  </span>
+                </span>
                 <span class="note-list-item__meta">
                   <time :datetime="note.updatedAt">
                     {{ noteTime(note.updatedAt) }}
@@ -904,11 +1145,28 @@ defineExpose({ startComposer })
           </div>
           <div class="notes-detail__actions">
             <button
+              type="button"
+              :disabled="
+                imageImporting ||
+                draft.images.length >= MAX_WORK_NOTE_IMAGES
+              "
+              aria-label="添加图片"
+              title="添加图片，也可以直接粘贴或拖入截图"
+              @click="chooseNoteImages"
+            >
+              <UiFidgetSpinner v-if="imageImporting" :size="14" />
+              <ImagePlus v-else :size="15" />
+            </button>
+            <button
               class="notes-action--codex"
               type="button"
-              :disabled="!canPersist"
+              :disabled="!canSendToCodex"
               aria-label="交给 Codex 分析解决"
-              title="交给 Codex 分析解决"
+              :title="
+                canSendToCodex
+                  ? '交给 Codex 分析解决'
+                  : '图片速记需要至少一段文字才能交给 Codex'
+              "
               @click="sendCurrentNoteToCodex"
             >
               <Bot :size="14" />
@@ -980,7 +1238,12 @@ defineExpose({ startComposer })
           </div>
         </header>
 
-        <div class="notes-detail__scroll">
+        <div
+          class="notes-detail__scroll"
+          @paste="handleContentPaste"
+          @dragover.prevent
+          @drop="handleContentDrop"
+        >
           <input
             v-model="draft.title"
             class="notes-title-input"
@@ -1001,7 +1264,12 @@ defineExpose({ startComposer })
               <Check :size="11" />
               已解决
             </span>
-            <span>{{ characterCount }} 字符</span>
+            <span>
+              {{ draft.content.length }} 字符
+              <template v-if="draft.images.length">
+                · {{ draft.images.length }} 张图片
+              </template>
+            </span>
           </div>
 
           <div class="notes-editor-tags">
@@ -1046,6 +1314,63 @@ defineExpose({ startComposer })
             @input="scheduleAutoSave"
             @blur="flushDraft"
           />
+          <input
+            ref="imageInput"
+            class="notes-image-input"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+            multiple
+            @change="handleImageInput"
+          />
+
+          <div
+            v-if="draft.images.length > 0 || imageImporting"
+            class="notes-image-list"
+          >
+            <figure
+              v-for="image in draft.images"
+              :key="image.id"
+              class="notes-image-card"
+            >
+              <button
+                class="notes-image-card__preview"
+                type="button"
+                :aria-label="`查看图片 ${image.name}`"
+                @click="imagePreview = image"
+              >
+                <img
+                  :src="image.dataUrl"
+                  :alt="image.name"
+                  loading="lazy"
+                />
+                <Maximize2 :size="14" />
+              </button>
+              <button
+                class="notes-image-card__remove"
+                type="button"
+                :aria-label="`移除图片 ${image.name}`"
+                title="移除图片"
+                @click="removeDraftImage(image.id)"
+              >
+                <X :size="12" />
+              </button>
+              <figcaption>{{ image.name }}</figcaption>
+            </figure>
+            <div
+              v-if="imageImporting"
+              class="notes-image-loading"
+              aria-live="polite"
+            >
+              <UiFidgetSpinner :size="16" />
+              正在处理图片…
+            </div>
+          </div>
+          <p
+            v-else-if="draft.content"
+            class="notes-image-hint"
+          >
+            可直接粘贴或拖入截图
+          </p>
         </div>
       </template>
 
@@ -1166,6 +1491,25 @@ defineExpose({ startComposer })
       @close="deleteTarget = null"
       @confirm="confirmDelete"
     />
+
+    <UiDialog
+      v-if="imagePreview"
+      :title="imagePreview.name"
+      :description="`${imagePreview.width} × ${imagePreview.height} · ${formatImageSize(imagePreview.size)}`"
+      size="wide"
+      height="tall"
+      scroll-mode="contained"
+      @close="imagePreview = null"
+    >
+      <div class="notes-image-preview">
+        <img :src="imagePreview.dataUrl" :alt="imagePreview.name" />
+      </div>
+      <template #footer>
+        <UiButton size="lg" @click="imagePreview = null">
+          关闭
+        </UiButton>
+      </template>
+    </UiDialog>
   </section>
 </template>
 
@@ -1378,6 +1722,36 @@ defineExpose({ startComposer })
   line-height: var(--line-caption);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+.note-list-item__image {
+  position: relative;
+  display: block;
+  width: 72px;
+  height: 42px;
+  overflow: hidden;
+  margin-top: var(--space-2);
+  background: var(--surface-inset);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+}
+
+.note-list-item__image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.note-list-item__image > span {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  color: #fff;
+  font-size: var(--font-caption);
+  line-height: 16px;
+  background: rgb(0 0 0 / 58%);
+  border-radius: var(--radius-badge);
 }
 
 .note-list-item__meta {
@@ -1666,6 +2040,117 @@ defineExpose({ startComposer })
 
 .notes-content-input::placeholder {
   color: var(--placeholder);
+}
+
+.notes-image-input {
+  display: none;
+}
+
+.notes-image-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+}
+
+.notes-image-card {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+}
+
+.notes-image-card__preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  aspect-ratio: 16 / 10;
+  background: var(--surface-inset);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+}
+
+.notes-image-card__preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--duration-fast) var(--ease-apple);
+}
+
+.notes-image-card__preview:hover img {
+  transform: scale(1.02);
+}
+
+.notes-image-card__preview svg {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 3px;
+  box-sizing: content-box;
+  color: #fff;
+  background: rgb(0 0 0 / 52%);
+  border-radius: var(--radius-badge);
+}
+
+.notes-image-card__remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  color: #fff;
+  background: rgb(0 0 0 / 58%);
+  border-radius: 50%;
+  place-items: center;
+}
+
+.notes-image-card__remove:hover {
+  background: var(--system-red);
+}
+
+.notes-image-card figcaption {
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes-image-loading {
+  display: flex;
+  min-height: 92px;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  background: var(--surface-inset);
+  border-radius: var(--radius-control);
+}
+
+.notes-image-hint {
+  margin: var(--space-3) 0 0;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.notes-image-preview {
+  display: flex;
+  min-height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: var(--surface-inset);
+}
+
+.notes-image-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 220px);
+  object-fit: contain;
+  border-radius: var(--radius-control);
 }
 
 .notes-detail-empty {

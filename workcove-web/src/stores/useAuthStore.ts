@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 
 import {
+  changePassword as changePasswordRequest,
   getCurrentUser,
   login as loginRequest,
   logout as logoutRequest,
@@ -17,7 +18,11 @@ import {
   initializeUserStorage,
 } from '@/services/userScopedStorage'
 import { useThemeStore } from '@/stores/theme'
-import type { AuthUser, RegisterInput } from '@/types/auth'
+import type {
+  AuthUser,
+  ChangePasswordInput,
+  RegisterInput,
+} from '@/types/auth'
 import type { ProfileUpdate, UserProfile } from '@/types/profile'
 
 interface PreviewSession {
@@ -88,6 +93,9 @@ export const useAuthStore = defineStore('auth', {
     },
     async sendRegistrationCode(email: string) {
       await sendRegistrationCode(email)
+    },
+    async changePassword(input: ChangePasswordInput) {
+      await changePasswordRequest(input)
     },
     async logout() {
       try {

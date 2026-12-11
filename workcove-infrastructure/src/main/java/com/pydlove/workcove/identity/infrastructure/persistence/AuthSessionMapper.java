@@ -2,6 +2,7 @@ package com.pydlove.workcove.identity.infrastructure.persistence;
 
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Delete;
 
 import java.time.Instant;
 
@@ -15,4 +16,14 @@ public interface AuthSessionMapper {
     int insert(AuthSessionData data);
 
     int deleteByTokenHash(@Param("tokenHash") String tokenHash);
+
+    @Delete(
+            """
+            DELETE FROM auth_session
+            WHERE user_id = #{userId}
+              AND token_hash <> #{tokenHash}
+            """)
+    int deleteByUserIdExceptTokenHash(
+            @Param("userId") long userId,
+            @Param("tokenHash") String tokenHash);
 }

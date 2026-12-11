@@ -2,7 +2,9 @@ package com.pydlove.workcove.development.domain.repository;
 
 import com.pydlove.workcove.development.domain.model.ZentaoBug;
 import com.pydlove.workcove.development.domain.model.ZentaoBuild;
+import com.pydlove.workcove.development.domain.model.ZentaoBuildBugManualVerification;
 import com.pydlove.workcove.development.domain.model.ZentaoConnection;
+import com.pydlove.workcove.development.domain.model.ZentaoStory;
 
 import java.util.List;
 import java.util.Optional;
@@ -37,14 +39,6 @@ public interface ZentaoRepository {
             String workspaceId,
             long bugId);
 
-    void markBugResolvedLocally(
-            long ownerId,
-            String workspaceId,
-            long bugId,
-            String resolution,
-            String solution,
-            String reason);
-
     List<ZentaoBuild> findBuilds(long ownerId, String workspaceId);
 
     Optional<ZentaoBuild> findBuildByRemote(
@@ -55,5 +49,27 @@ public interface ZentaoRepository {
 
     ZentaoBuild saveBuild(ZentaoBuild build);
 
+    List<ZentaoBuildBugManualVerification> findBuildBugManualVerifications(
+            long ownerId,
+            String workspaceId,
+            String remoteBuildId);
+
+    ZentaoBuildBugManualVerification saveBuildBugManualVerification(
+            long ownerId,
+            String workspaceId,
+            ZentaoBuildBugManualVerification verification);
+
     void deleteBuilds(long ownerId, String workspaceId);
+
+    List<ZentaoStory> findStories(long ownerId, String workspaceId);
+
+    Optional<ZentaoStory> findStoryByRemote(
+            long ownerId,
+            String workspaceId,
+            String projectId,
+            String remoteId);
+
+    ZentaoStory saveStory(ZentaoStory story);
+
+    void deleteStories(long ownerId, String workspaceId);
 }

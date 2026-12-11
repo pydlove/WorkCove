@@ -6,18 +6,22 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  ContactRound,
   Copy,
+  Download,
   FilePenLine,
   Folder,
   FolderPlus,
   Inbox,
   ListFilter,
+  ListTodo,
   Mail,
   MailOpen,
   Paperclip,
   Plus,
   RefreshCw,
   Reply,
+  Save,
   Send,
   Settings2,
   SquarePen,
@@ -35,12 +39,20 @@ import type { Component } from 'vue'
 
 import MailAccountDialog from '@/components/business/mail/MailAccountDialog.vue'
 import MailAccountIcon from '@/components/business/mail/MailAccountIcon.vue'
+import MailAddressChip from '@/components/business/mail/MailAddressChip.vue'
 import MailComposeDialog from '@/components/business/mail/MailComposeDialog.vue'
 import type { MailComposeMode } from '@/components/business/mail/MailComposeDialog.vue'
+import MailContactsDialog from '@/components/business/mail/MailContactsDialog.vue'
 import MailFolderCreateDialog from '@/components/business/mail/MailFolderCreateDialog.vue'
 import MailHtmlBody from '@/components/business/mail/MailHtmlBody.vue'
 import MailRulesDialog from '@/components/business/mail/MailRulesDialog.vue'
-import { mailExportUrl } from '@/api/mail'
+import MailQueueDialog from '@/components/business/mail/MailQueueDialog.vue'
+import {
+  downloadMailAttachment,
+  getMailOperationStatus,
+  mailExportDownloadUrl,
+  requestMailExport,
+} from '@/api/mail'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiConfirmDialog from '@/components/ui/UiConfirmDialog.vue'
 import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
@@ -56,13 +68,20 @@ import { useMailStore } from '@/stores/useMailStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
 import type {
   MailAccount,
+  MailAttachment,
   MailFolderRole,
   MailMessageDetail,
   MailMessageSummary,
+  MailOpenRequest,
 } from '@/types/mail'
+
+const props = defineProps<{
+  searchRequest?: MailOpenRequest | null
+}>()
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
 }>()
 
 const auth = useAuthStore()
@@ -92,10 +111,15 @@ const accountContextMenu = ref<{
 const accountContextMenuElement = ref<HTMLElement | null>(null)
 const folderCreateAccount = ref<MailAccount | null>(null)
 const rulesAccount = ref<MailAccount | null>(null)
+const queueAccount = ref<MailAccount | null>(null)
 const expandedAccountId = ref<number | null>(null)
+const contactsOpen = ref(false)
 const copiedEmailAccountId = ref<number | null>(null)
+const attachmentBusyIndex = ref<number | null>(null)
+const attachmentBusyAction = ref<'download' | 'saveAs' | null>(null)
 let refreshTimer: number | null = null
 let copiedEmailTimer: number | null = null
+const handledSearchRequest = ref(0)
 
 const accountOptions = computed(() =>
   mail.accounts.map((account) => ({
@@ -144,6 +168,15 @@ const filteredMessages = computed(() => {
       .includes(query),
   )
 })
+const contactByAddress = computed(
+  () =>
+    new Map(
+      mail.contacts.map((contact) => [
+        contact.address.toLocaleLowerCase('en-US'),
+        contact,
+      ]),
+    ),
+)
 const reading = computed(() => Boolean(mail.activeMessage))
 const recipientCount = computed(
   () =>
@@ -170,7 +203,9 @@ watch(
     accountContextMenu.value = null
     folderCreateAccount.value = null
     rulesAccount.value = null
+    queueAccount.value = null
     expandedAccountId.value = null
+    contactsOpen.value = false
     const storedExpandedAccountId =
       auth.email && workspaces.activeWorkspaceId
         ? loadMailExpandedAccount(
@@ -200,6 +235,49 @@ watch(
   },
   { immediate: true },
 )
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    void openSearchRequest()
+  },
+  { immediate: true },
+)
+
+async function openSearchRequest() {
+  const request = props.searchRequest
+  if (
+    !request ||
+    handledSearchRequest.value === request.nonce ||
+    !auth.email ||
+    !workspaces.activeWorkspaceId
+  ) {
+    return
+  }
+  const nonce = request.nonce
+  handledSearchRequest.value = nonce
+  try {
+    await mail.load(auth.email, workspaces.activeWorkspaceId)
+    await mail.openSearchMessage({
+      accountId: request.accountId,
+      folderPath: request.folderPath,
+      uid: request.uid,
+    })
+    searchQuery.value = ''
+    expandedAccountId.value = request.accountId
+    persistExpandedAccount()
+    recipientsExpanded.value = false
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error
+        ? error.message
+        : '无法打开搜索结果对应的邮件',
+    )
+  } finally {
+    emit('searchRequestHandled', nonce)
+  }
+}
 
 onMounted(() => {
   document.addEventListener('pointerdown', handleContextPointerDown)
@@ -234,6 +312,8 @@ watch(
       : '',
   () => {
     recipientsExpanded.value = false
+    attachmentBusyIndex.value = null
+    attachmentBusyAction.value = null
   },
 )
 
@@ -345,17 +425,20 @@ async function confirmDeleteAccount() {
 }
 
 async function refreshInbox() {
-  const result = await mail.syncCurrentFolder()
+  await mail.refreshInbox()
   if (mail.error) {
     emit('notify', mail.error)
     return
   }
-  emit(
-    'notify',
-    result
-      ? `已从服务器同步 ${result.messageCount} 封邮件`
-      : '邮箱已同步',
-  )
+  void mail.syncCurrentFolder().then((result) => {
+    if (mail.error) {
+      emit('notify', mail.error)
+      return
+    }
+    if (result) {
+      emit('notify', '邮件同步完成')
+    }
+  })
 }
 
 async function openMessage(message: MailMessageSummary) {
@@ -484,8 +567,16 @@ async function manageRulesForAccount() {
   rulesAccount.value = menu.account
 }
 
+async function manageQueueForAccount() {
+  const menu = accountContextMenu.value
+  if (!menu) return
+  accountContextMenu.value = null
+  await mail.selectAccount(menu.account.id)
+  queueAccount.value = menu.account
+}
+
 async function handleRulesChanged() {
-  await mail.syncCurrentFolder()
+  void mail.syncCurrentFolder()
 }
 
 function canReplyToFolder(folderPath: string) {
@@ -565,21 +656,69 @@ async function deleteMessage(message: MailMessageSummary) {
     emit('notify', '邮件已经在已删除目录中')
     return
   }
-  await moveMessage(message, trash.path)
+  closeContextMenu()
+  if (contextBusy.value) return
+  contextBusy.value = true
+  try {
+    await mail.deleteMessage(message)
+    emit('notify', '邮件已删除')
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '无法删除邮件',
+    )
+  } finally {
+    contextBusy.value = false
+  }
 }
 
-function exportMessage(message: MailMessageSummary) {
+async function exportMessage(message: MailMessageSummary) {
   closeContextMenu()
   if (!mail.workspaceId || !mail.activeAccountId) return
-  const anchor = document.createElement('a')
-  anchor.href = mailExportUrl({
-    workspaceId: mail.workspaceId,
-    accountId: mail.activeAccountId,
-    folder: message.folderPath,
-    uid: message.uid,
-  })
-  anchor.download = ''
-  anchor.click()
+  if (contextBusy.value) return
+  contextBusy.value = true
+  const workspaceId = mail.workspaceId
+  const accountId = mail.activeAccountId
+  try {
+    const request = await requestMailExport({
+      workspaceId,
+      accountId,
+      folder: message.folderPath,
+      uid: message.uid,
+    })
+    emit('notify', '邮件已加入导出队列')
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 750))
+      const status = await getMailOperationStatus({
+        workspaceId,
+        accountId,
+        operationId: request.operationId,
+      })
+      if (status.status === 'FAILED') {
+        throw new Error(status.error || '邮件导出失败')
+      }
+      if (status.status === 'SUCCEEDED') {
+        const anchor = document.createElement('a')
+        anchor.href = mailExportDownloadUrl({
+          workspaceId,
+          accountId,
+          operationId: request.operationId,
+        })
+        anchor.download = ''
+        anchor.click()
+        emit('notify', '邮件导出完成')
+        return
+      }
+    }
+    throw new Error('邮件仍在后台导出，请稍后重试')
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '邮件导出失败',
+    )
+  } finally {
+    contextBusy.value = false
+  }
 }
 
 async function markAllRead() {
@@ -611,7 +750,14 @@ function senderName(message: {
   fromName: string
   fromAddress: string
 }) {
-  return message.fromName || message.fromAddress || '未知发件人'
+  return (
+    contactByAddress.value.get(
+      message.fromAddress.toLocaleLowerCase('en-US'),
+    )?.displayName ||
+    message.fromName ||
+    message.fromAddress ||
+    '未知发件人'
+  )
 }
 
 function messagePreview(message: MailMessageSummary) {
@@ -620,7 +766,7 @@ function messagePreview(message: MailMessageSummary) {
   if (message.attachmentCount > 0) {
     return `包含 ${message.attachmentCount} 个附件`
   }
-  return '没有可预览的正文'
+  return '打开邮件后加载正文'
 }
 
 function formatMessageTime(value: string) {
@@ -653,15 +799,92 @@ function formatFullTime(value: string) {
 
 function recipientLine(addresses: Array<{ name: string; address: string }>) {
   return addresses
-    .map((recipient) => recipient.name || recipient.address)
+    .map((recipient) => recipientDisplayName(recipient))
     .filter(Boolean)
     .join('、')
+}
+
+function recipientDisplayName(recipient: {
+  name: string
+  address: string
+}) {
+  return (
+    contactByAddress.value.get(
+      recipient.address.toLocaleLowerCase('en-US'),
+    )?.displayName ||
+    recipient.name ||
+    recipient.address
+  )
 }
 
 function formatAttachmentSize(size: number) {
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`
   return `${(size / 1024 / 1024).toFixed(1)} MB`
+}
+
+async function saveAttachment(
+  attachment: MailAttachment,
+  attachmentIndex: number,
+  saveAs: boolean,
+) {
+  const message = mail.activeMessage
+  const accountId = mail.activeAccountId
+  const workspaceId = mail.workspaceId
+  if (
+    !message ||
+    !accountId ||
+    !workspaceId ||
+    attachmentBusyIndex.value !== null
+  ) {
+    return
+  }
+  attachmentBusyIndex.value = attachmentIndex
+  attachmentBusyAction.value = saveAs ? 'saveAs' : 'download'
+  try {
+    const data = await downloadMailAttachment({
+      workspaceId,
+      accountId,
+      folder: message.folderPath,
+      uid: message.uid,
+      attachmentIndex,
+    })
+    const filename =
+      attachment.filename.trim() || `attachment-${attachmentIndex + 1}`
+    if (window.workCoveDesktop?.saveMailAttachment) {
+      const result = await window.workCoveDesktop.saveMailAttachment({
+        filename,
+        data,
+        saveAs,
+      })
+      if (result.error) throw new Error(result.error)
+      if (result.canceled) return
+      emit(
+        'notify',
+        `${saveAs ? '附件已另存为' : '附件已下载到'}：${result.path}`,
+      )
+    } else {
+      const url = URL.createObjectURL(
+        new Blob([data], {
+          type: attachment.contentType || 'application/octet-stream',
+        }),
+      )
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+      emit('notify', '附件已开始下载')
+    }
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '无法保存邮件附件',
+    )
+  } finally {
+    attachmentBusyIndex.value = null
+    attachmentBusyAction.value = null
+  }
 }
 
 function folderIcon(role: MailFolderRole): Component {
@@ -736,6 +959,14 @@ function folderIcon(role: MailFolderRole): Component {
       />
 
       <div class="mail-toolbar__actions">
+        <UiButton
+          size="sm"
+          :disabled="!mail.activeAccount"
+          @click="contactsOpen = true"
+        >
+          <ContactRound :size="13" />
+          通讯录
+        </UiButton>
         <UiButton
           size="sm"
           :disabled="!mail.activeAccount"
@@ -895,6 +1126,16 @@ function folderIcon(role: MailFolderRole): Component {
                   </em>
                 </button>
               </template>
+              <button
+                class="mail-contacts-entry"
+                type="button"
+                :title="`${account.displayName} 的通讯录`"
+                @click="contactsOpen = true"
+              >
+                <ContactRound :size="15" />
+                <span>通讯录</span>
+                <em>{{ mail.contacts.length }}</em>
+              </button>
             </div>
             <div
               v-else-if="expandedAccountId === account.id"
@@ -1024,7 +1265,10 @@ function folderIcon(role: MailFolderRole): Component {
           返回
         </button>
 
-        <div v-if="mail.loadingMessage" class="mail-reader__state">
+        <div
+          v-if="mail.loadingMessage && !mail.activeMessage"
+          class="mail-reader__state"
+        >
           <UiFidgetSpinner :size="24" />
           <span>正在打开邮件…</span>
         </div>
@@ -1035,7 +1279,10 @@ function folderIcon(role: MailFolderRole): Component {
               <h2>{{ mail.activeMessage.subject }}</h2>
               <p class="mail-reader__sender">
                 <strong>{{ senderName(mail.activeMessage) }}</strong>
-                <span>&lt;{{ mail.activeMessage.fromAddress }}&gt;</span>
+                <MailAddressChip
+                  :address="mail.activeMessage.fromAddress"
+                  @notify="emit('notify', $event)"
+                />
               </p>
               <div class="mail-reader__meta">
                 <span>{{ formatFullTime(mail.activeMessage.receivedAt) }}</span>
@@ -1076,11 +1323,35 @@ function folderIcon(role: MailFolderRole): Component {
               >
                 <p v-if="mail.activeMessage.to.length">
                   <strong>收件人</strong>
-                  <span>{{ recipientLine(mail.activeMessage.to) }}</span>
+                  <span class="mail-recipient-list">
+                    <span
+                      v-for="recipient in mail.activeMessage.to"
+                      :key="`to-${recipient.address}`"
+                    >
+                      <b>{{ recipientDisplayName(recipient) }}</b>
+                      <MailAddressChip
+                        :address="recipient.address"
+                        compact
+                        @notify="emit('notify', $event)"
+                      />
+                    </span>
+                  </span>
                 </p>
                 <p v-if="mail.activeMessage.cc.length">
                   <strong>抄送</strong>
-                  <span>{{ recipientLine(mail.activeMessage.cc) }}</span>
+                  <span class="mail-recipient-list">
+                    <span
+                      v-for="recipient in mail.activeMessage.cc"
+                      :key="`cc-${recipient.address}`"
+                    >
+                      <b>{{ recipientDisplayName(recipient) }}</b>
+                      <MailAddressChip
+                        :address="recipient.address"
+                        compact
+                        @notify="emit('notify', $event)"
+                      />
+                    </span>
+                  </span>
                 </p>
               </div>
             </div>
@@ -1123,14 +1394,36 @@ function folderIcon(role: MailFolderRole): Component {
           </header>
 
           <div class="mail-reader__body">
-            <MailHtmlBody
-              v-if="mail.activeMessage.html"
-              :html="mail.activeMessage.content"
-              :title="mail.activeMessage.subject"
-            />
-            <pre v-else class="mail-plain">{{
-              mail.activeMessage.content
-            }}</pre>
+            <div
+              v-if="mail.loadingMessage"
+              class="mail-reader__body-state"
+              aria-live="polite"
+            >
+              <UiFidgetSpinner :size="20" />
+              <span>正在后台读取邮件正文…</span>
+            </div>
+            <div
+              v-else-if="mail.messageError"
+              class="mail-reader__body-state mail-reader__body-state--error"
+              role="alert"
+            >
+              <CircleAlert :size="20" />
+              <span>{{ mail.messageError }}</span>
+            </div>
+            <template v-else-if="mail.activeMessage.content">
+              <MailHtmlBody
+                v-if="mail.activeMessage.html"
+                :html="mail.activeMessage.content"
+                :title="mail.activeMessage.subject"
+              />
+              <pre v-else class="mail-plain">{{
+                mail.activeMessage.content
+              }}</pre>
+            </template>
+            <div v-else class="mail-reader__body-state">
+              <MailOpen :size="20" />
+              <span>这封邮件没有正文内容</span>
+            </div>
           </div>
 
           <section
@@ -1141,15 +1434,56 @@ function folderIcon(role: MailFolderRole): Component {
               <Paperclip :size="13" />
               附件 {{ mail.activeMessage.attachments.length }}
             </header>
-            <div>
-              <span
-                v-for="attachment in mail.activeMessage.attachments"
+            <div class="mail-attachments__list">
+              <article
+                v-for="(attachment, index) in mail.activeMessage.attachments"
                 :key="`${attachment.filename}-${attachment.size}`"
+                class="mail-attachment"
               >
-                <Paperclip :size="12" />
-                {{ attachment.filename || '未命名附件' }}
-                <small>{{ formatAttachmentSize(attachment.size) }}</small>
-              </span>
+                <span class="mail-attachment__icon">
+                  <Paperclip :size="13" />
+                </span>
+                <span class="mail-attachment__copy">
+                  <strong :title="attachment.filename || '未命名附件'">
+                    {{ attachment.filename || '未命名附件' }}
+                  </strong>
+                  <small>{{ formatAttachmentSize(attachment.size) }}</small>
+                </span>
+                <div class="mail-attachment__actions">
+                  <button
+                    type="button"
+                    :disabled="attachmentBusyIndex !== null"
+                    :title="`下载 ${attachment.filename || '附件'}`"
+                    @click="saveAttachment(attachment, index, false)"
+                  >
+                    <UiFidgetSpinner
+                      v-if="
+                        attachmentBusyIndex === index &&
+                        attachmentBusyAction === 'download'
+                      "
+                      :size="12"
+                    />
+                    <Download v-else :size="13" />
+                    <span>下载</span>
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="attachmentBusyIndex !== null"
+                    :title="`另存为 ${attachment.filename || '附件'}`"
+                    @click="saveAttachment(attachment, index, true)"
+                  >
+                    <UiFidgetSpinner
+                      v-if="
+                        attachmentBusyIndex === index &&
+                        attachmentBusyAction === 'saveAs'
+                      "
+                      :size="12"
+                    />
+                    <Save v-else :size="13" />
+                    <span>另存为</span>
+                  </button>
+                </div>
+              </article>
             </div>
           </section>
 
@@ -1311,6 +1645,10 @@ function folderIcon(role: MailFolderRole): Component {
           <ListFilter :size="14" />
           收信规则
         </button>
+        <button type="button" role="menuitem" @click="manageQueueForAccount">
+          <ListTodo :size="14" />
+          后台任务
+        </button>
       </div>
     </Teleport>
 
@@ -1327,6 +1665,13 @@ function folderIcon(role: MailFolderRole): Component {
         composeMode = null;
         composeMessage = null
       "
+      @notify="emit('notify', $event)"
+    />
+
+    <MailContactsDialog
+      v-if="contactsOpen"
+      :key="mail.activeAccountId"
+      @close="contactsOpen = false"
       @notify="emit('notify', $event)"
     />
 
@@ -1351,6 +1696,13 @@ function folderIcon(role: MailFolderRole): Component {
       :account="rulesAccount"
       @close="rulesAccount = null"
       @changed="handleRulesChanged"
+      @notify="emit('notify', $event)"
+    />
+    <MailQueueDialog
+      v-if="queueAccount && mail.workspaceId"
+      :account="queueAccount"
+      :workspace-id="mail.workspaceId"
+      @close="queueAccount = null"
       @notify="emit('notify', $event)"
     />
 
@@ -1734,6 +2086,47 @@ function folderIcon(role: MailFolderRole): Component {
   border-radius: var(--radius-badge);
 }
 
+.mail-contacts-entry {
+  display: grid;
+  width: 100%;
+  min-height: 32px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  text-align: left;
+  background: transparent;
+  border-radius: var(--radius-control);
+}
+
+.mail-contacts-entry:hover {
+  color: var(--text);
+  background: var(--hover-bg);
+}
+
+.mail-contacts-entry > svg {
+  color: var(--accent);
+  justify-self: center;
+}
+
+.mail-contacts-entry > span {
+  font-size: var(--font-body);
+}
+
+.mail-contacts-entry > em {
+  min-width: 20px;
+  padding: 1px 5px;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+  font-style: normal;
+  text-align: center;
+  background: var(--category-chip-bg);
+  border-radius: var(--radius-badge);
+}
+
 .mail-list-panel {
   display: flex;
   min-width: 0;
@@ -1990,13 +2383,6 @@ function folderIcon(role: MailFolderRole): Component {
   font-weight: var(--weight-emphasis);
 }
 
-.mail-reader__sender span {
-  overflow: hidden;
-  color: var(--text-subtle);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .mail-reader__meta {
   display: flex;
   min-width: 0;
@@ -2069,12 +2455,47 @@ function folderIcon(role: MailFolderRole): Component {
   overflow-wrap: anywhere;
 }
 
+.mail-recipient-list {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mail-recipient-list > span {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.mail-recipient-list b {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: var(--weight-emphasis);
+}
+
 .mail-reader__body {
   min-height: 160px;
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--space-5);
+}
+
+.mail-reader__body-state {
+  display: flex;
+  min-height: 200px;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-subtle);
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-caption);
+}
+
+.mail-reader__body-state--error {
+  color: var(--system-red);
 }
 
 .mail-plain {
@@ -2101,27 +2522,82 @@ function folderIcon(role: MailFolderRole): Component {
   font-size: var(--font-caption);
 }
 
-.mail-attachments > div {
+.mail-attachments__list {
   display: flex;
-  gap: var(--space-2);
+  flex-direction: column;
+  gap: 6px;
   margin-top: var(--space-2);
-  flex-wrap: wrap;
 }
 
-.mail-attachments > div span {
-  display: inline-flex;
-  max-width: 260px;
+.mail-attachment {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
-  color: var(--text-muted);
-  font-size: var(--font-caption);
+  gap: 8px;
+  padding: 7px 9px;
   background: var(--surface-inset);
   border-radius: var(--radius-control);
 }
 
-.mail-attachments > div span small {
-  color: var(--text-subtle);
+.mail-attachment__icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-control);
+  place-items: center;
+}
+
+.mail-attachment__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mail-attachment__copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-attachment__copy small {
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+}
+
+.mail-attachment__actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mail-attachment__actions button {
+  display: inline-flex;
+  height: 27px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  background: transparent;
+  border-radius: var(--radius-control);
+  white-space: nowrap;
+}
+
+.mail-attachment__actions button:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mail-attachment__actions button:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .mail-empty {
@@ -2362,6 +2838,15 @@ function folderIcon(role: MailFolderRole): Component {
   .mail-attachments {
     padding-right: var(--space-4);
     padding-left: var(--space-4);
+  }
+
+  .mail-attachment {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+
+  .mail-attachment__actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
   }
 }
 </style>

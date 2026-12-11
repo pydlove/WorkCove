@@ -10,13 +10,19 @@ import com.pydlove.workcove.shared.domain.DomainException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -180,7 +186,8 @@ public final class HttpZentaoGateway implements ZentaoGateway {
                         text(item, "steps"),
                         text(item, "openedBy"),
                         text(item, "openedDate"),
-                        assignee));
+                        assignee,
+                        text(item, "resolvedBy")));
             }
             if (items.size() < PAGE_SIZE) break;
         }
@@ -233,11 +240,64 @@ public final class HttpZentaoGateway implements ZentaoGateway {
                                 item,
                                 "scmRevision",
                                 "revision",
-                                "scmPath")));
+                                "scmPath"),
+                        remoteIdList(item.path("bugs"))));
             }
             if (items.size() < PAGE_SIZE) break;
         }
         return builds;
+    }
+
+    @Override
+    public List<RemoteStory> listProjectStories(
+            String baseUrl,
+            String token,
+            String projectId) {
+        List<RemoteStory> stories = new ArrayList<>();
+        for (int page = 1; page <= MAX_PAGES; page++) {
+            JsonNode root = request(
+                    "GET",
+                    apiBase(baseUrl) + "/projects/" + projectId + "/stories"
+                            + "?recPerPage=" + PAGE_SIZE
+                            + "&pageID=" + page,
+                    token,
+                    null);
+            JsonNode items = firstArray(root, "stories", "data");
+            if (items == null || items.isEmpty()) break;
+            for (JsonNode item : items) {
+                String id = text(item, "id");
+                if (id.isEmpty() || booleanValue(item, "deleted")) continue;
+                JsonNode project = item.path("project");
+                String itemProjectId = project.isObject()
+                        ? text(project, "id")
+                        : firstText(item, "project", "projectID");
+                if (itemProjectId.isEmpty()) itemProjectId = projectId;
+                JsonNode product = item.path("product");
+                String productId = product.isObject()
+                        ? text(product, "id")
+                        : firstText(item, "product", "productID");
+                stories.add(new RemoteStory(
+                        id,
+                        itemProjectId,
+                        productId,
+                        firstText(item, "title", "story"),
+                        firstText(item, "status", "subStatus"),
+                        text(item, "stage"),
+                        firstText(item, "pri", "priority"),
+                        text(item, "category"),
+                        text(item, "type"),
+                        text(item, "estimate"),
+                        text(item, "openedBy"),
+                        text(item, "openedDate"),
+                        text(item, "assignedTo"),
+                        firstText(
+                                item,
+                                "changedDate",
+                                "lastEditedDate")));
+            }
+            if (items.size() < PAGE_SIZE) break;
+        }
+        return stories;
     }
 
     @Override
@@ -478,6 +538,179 @@ public final class HttpZentaoGateway implements ZentaoGateway {
     }
 
     @Override
+    public void linkBugs(
+            String baseUrl,
+            String token,
+            String username,
+            String password,
+            String remoteBuildId,
+            List<String> remoteBugIds) {
+        if (remoteBugIds == null || remoteBugIds.isEmpty()) return;
+        Map<String, String> cookies = loginWebSession(
+                baseUrl,
+                username,
+                password);
+        StringBuilder body = new StringBuilder();
+        for (String bugId : remoteBugIds) {
+            if (bugId == null || bugId.isBlank()) continue;
+            if (body.length() > 0) body.append('&');
+            body.append("bugs%5B%5D=")
+                    .append(URLEncoder.encode(
+                            bugId,
+                            StandardCharsets.UTF_8));
+        }
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create(
+                        ZentaoBaseUrl.normalize(baseUrl)
+                                + "/build-linkBug-"
+                                + pathSegment(
+                                        remoteBuildId,
+                                        "禅道构建 ID 无效")
+                                + ".json"))
+                .timeout(Duration.ofSeconds(30))
+                .header(
+                        "Accept",
+                        "application/json, text/javascript, */*; q=0.01")
+                .header(
+                        "Content-Type",
+                        "application/x-www-form-urlencoded; charset=UTF-8")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Referer", ZentaoBaseUrl.normalize(baseUrl)
+                        + "/build-view-"
+                        + pathSegment(remoteBuildId, "禅道构建 ID 无效")
+                        + ".html");
+        if (token != null && !token.isBlank()) {
+            builder.header("token", token);
+            String cookie = cookieHeader(cookies);
+            if (!cookie.isBlank()) builder.header("Cookie", cookie);
+        }
+        HttpResponse<String> response;
+        try {
+            response = httpClient.send(
+                    builder.method(
+                            "POST",
+                            HttpRequest.BodyPublishers.ofString(
+                                    body.toString(),
+                                    StandardCharsets.UTF_8)).build(),
+                    HttpResponse.BodyHandlers.ofString(
+                            StandardCharsets.UTF_8));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("禅道构建关联请求已中断", exception);
+        } catch (IOException | IllegalArgumentException exception) {
+            throw new DomainException("无法关联禅道构建和 Bug");
+        }
+        String responseBody = response.body() == null
+                ? ""
+                : response.body().trim();
+        if (response.statusCode() >= 400
+                || responseBody.contains("user-login")
+                || responseBody.contains("登录已超时")) {
+            throw new DomainException(
+                    "禅道构建关联失败，请重新登录后重试");
+        }
+        parseResponse(response);
+        verifyBuildBugLink(
+                baseUrl,
+                token,
+                remoteBuildId,
+                remoteBugIds);
+    }
+
+    @Override
+    public void unlinkBugs(
+            String baseUrl,
+            String token,
+            String username,
+            String password,
+            String remoteBuildId,
+            List<String> remoteBugIds) {
+        if (remoteBugIds == null || remoteBugIds.isEmpty()) return;
+        Map<String, String> cookies = loginWebSession(
+                baseUrl,
+                username,
+                password);
+        String normalizedBase = ZentaoBaseUrl.normalize(baseUrl);
+        String buildId = pathSegment(
+                remoteBuildId,
+                "禅道构建 ID 无效");
+        for (String remoteBugId : remoteBugIds) {
+            String bugId = pathSegment(
+                    remoteBugId,
+                    "禅道 Bug ID 无效");
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(
+                            normalizedBase
+                                    + "/projectbuild-unlinkBug-"
+                                    + buildId
+                                    + "-"
+                                    + bugId
+                                    + ".json"))
+                    .timeout(Duration.ofSeconds(30))
+                    .header(
+                            "Accept",
+                            "application/json, text/javascript, */*; q=0.01")
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header(
+                            "Referer",
+                            normalizedBase
+                                    + "/projectbuild-view-"
+                                    + buildId
+                                    + ".html");
+            if (token != null && !token.isBlank()) {
+                builder.header("token", token);
+            }
+            String cookie = cookieHeader(cookies);
+            if (!cookie.isBlank()) builder.header("Cookie", cookie);
+            HttpResponse<String> response;
+            try {
+                response = httpClient.send(
+                        builder.method(
+                                "POST",
+                                HttpRequest.BodyPublishers.noBody()).build(),
+                        HttpResponse.BodyHandlers.ofString(
+                                StandardCharsets.UTF_8));
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(
+                        "禅道构建取消关联请求已中断",
+                        exception);
+            } catch (IOException | IllegalArgumentException exception) {
+                throw new DomainException(
+                        "无法取消禅道构建与 Bug 的关联");
+            }
+            String responseBody = response.body() == null
+                    ? ""
+                    : response.body().trim();
+            if (response.statusCode() >= 400
+                    || responseBody.contains("user-login")
+                    || responseBody.contains("登录已超时")) {
+                throw new DomainException(
+                        "取消构建关联失败，请重新登录后重试");
+            }
+            parseResponse(response);
+            verifyBuildBugUnlink(
+                    baseUrl,
+                    token,
+                    buildId,
+                    bugId);
+        }
+    }
+
+    @Override
+    public String bugStatus(
+            String baseUrl,
+            String token,
+            String remoteBugId) {
+        JsonNode refreshed = request(
+                "GET",
+                apiBase(baseUrl) + "/bugs/" + remoteBugId,
+                token,
+                null);
+        return refreshed.path("bug").path("status").asText("").trim();
+    }
+
+    @Override
     public void resolveBug(
             String baseUrl,
             String token,
@@ -517,8 +750,12 @@ public final class HttpZentaoGateway implements ZentaoGateway {
             }
         }
         if (!commentPersisted) {
-            throw new DomainException(
-                    "禅道已变更 Bug 状态，但解决备注未写入历史记录");
+            commentBug(
+                    baseUrl,
+                    token,
+                    remoteBugId,
+                    comment,
+                    "由 8小时工作台回写");
         }
     }
 
@@ -580,21 +817,104 @@ public final class HttpZentaoGateway implements ZentaoGateway {
         body.put("objectType", "bug");
         body.put("objectID", remoteBugId);
         body.put("actioncomment", comment);
-        request(
-                "POST",
-                apiBase(baseUrl) + "/actions/comment",
-                token,
-                body);
+        boolean webCommentAttempted = false;
+        try {
+            request(
+                    "POST",
+                    apiBase(baseUrl) + "/actions/comment",
+                    token,
+                    body);
+        } catch (DomainException exception) {
+            if (!"Not allowed".equalsIgnoreCase(
+                    exception.getMessage().trim())) {
+                throw exception;
+            }
+            webCommentAttempted = true;
+        }
+        if (webCommentAttempted) {
+            commentBugViaWeb(
+                    baseUrl,
+                    token,
+                    remoteBugId,
+                    comment);
+        }
         JsonNode refreshed = request(
                 "GET",
                 bugUrl,
                 token,
                 null);
+        if (!hasBugComment(refreshed, marker)
+                && !webCommentAttempted) {
+            commentBugViaWeb(
+                    baseUrl,
+                    token,
+                    remoteBugId,
+                    comment);
+            refreshed = request(
+                    "GET",
+                    bugUrl,
+                    token,
+                    null);
+        }
         if (!hasBugComment(refreshed, marker)) {
             throw new DomainException(
                     "禅道未写入测试备注，请检查 Bug 是否已关闭或当前账号是否有备注权限");
         }
         return false;
+    }
+
+    private void commentBugViaWeb(
+            String baseUrl,
+            String token,
+            String remoteBugId,
+            String comment) {
+        String cookie = cookieHeader(mediaCookies.get(token));
+        if (cookie.isBlank()) {
+            throw new DomainException(
+                    "禅道评论接口被拒绝，且当前登录会话无法用于网页评论");
+        }
+        String url = baseUrl.replaceAll("/+$", "")
+                + "/action-comment-bug-"
+                + remoteBugId
+                + ".html";
+        String body = "actioncomment="
+                + URLEncoder.encode(
+                        comment,
+                        StandardCharsets.UTF_8);
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(30))
+                .header("Accept", "text/html,application/json")
+                .header("Content-Type",
+                        "application/x-www-form-urlencoded; charset=UTF-8")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Cookie", cookie)
+                .header("token", token)
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        body,
+                        StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> response;
+        try {
+            response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(
+                            StandardCharsets.UTF_8));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("禅道网页评论请求已中断", exception);
+        } catch (IOException | IllegalArgumentException exception) {
+            throw new DomainException("无法通过禅道网页接口写入测试备注");
+        }
+        String responseBody = response.body() == null
+                ? ""
+                : response.body();
+        if (response.statusCode() >= 400
+                || responseBody.contains("user-login")
+                || responseBody.contains("用户登录")) {
+            throw new DomainException(
+                    "禅道网页评论会话已失效，请重新登录后重试");
+        }
     }
 
     @Override
@@ -620,11 +940,19 @@ public final class HttpZentaoGateway implements ZentaoGateway {
         if (files == null || files.isEmpty()) return List.of();
         List<UploadedBugFile> uploaded = new ArrayList<>(files.size());
         for (UploadFile file : files) {
-            JsonNode response = uploadBugFile(
-                    baseUrl,
-                    token,
-                    remoteBugId,
-                    file);
+            JsonNode response;
+            try {
+                response = uploadBugFile(
+                        baseUrl,
+                        token,
+                        remoteBugId,
+                        file);
+            } catch (DomainException exception) {
+                throw new DomainException(
+                        "测试截图 " + safeFilename(file.filename())
+                                + " 上传失败：" + exception.getMessage(),
+                        exception);
+            }
             String id = response.path("id").asText(
                     response.path("data").path("id").asText(""));
             String rawUrl = response.path("url").asText(
@@ -635,7 +963,11 @@ public final class HttpZentaoGateway implements ZentaoGateway {
             uploaded.add(new UploadedBugFile(
                     id,
                     file.filename(),
-                    absoluteUploadUrl(baseUrl, rawUrl)));
+                    uploadedFileUrl(
+                            baseUrl,
+                            id,
+                            file.filename(),
+                            rawUrl)));
         }
         return List.copyOf(uploaded);
     }
@@ -658,26 +990,86 @@ public final class HttpZentaoGateway implements ZentaoGateway {
             throw new DomainException("只能上传图片格式的测试截图");
         }
 
-        String boundary = "----WorkCove" + UUID.randomUUID();
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeMultipartField(body, boundary, "objectType", "bug");
-        writeMultipartField(body, boundary, "objectID", remoteBugId);
-        writeMultipartFile(
-                body,
-                boundary,
-                "file",
-                safeFilename(file.filename()),
-                contentType,
-                file.content());
-        writeUtf8(body, "--" + boundary + "--\r\n");
+        String cookie = cookieHeader(mediaCookies.get(token));
+        if (cookie.isBlank()) {
+            throw new DomainException(
+                    "禅道网页会话已失效，请重新登录后再上传测试截图");
+        }
+        DomainException lastFormatError = null;
+        for (String field : List.of("imgFile", "files", "file")) {
+            String boundary = "----WorkCove" + UUID.randomUUID();
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            writeMultipartFile(
+                    body,
+                    boundary,
+                    field,
+                    safeFilename(file.filename()),
+                    contentType,
+                    file.content());
+            writeUtf8(body, "--" + boundary + "--\r\n");
+            String uid = "wc" + UUID.randomUUID()
+                    .toString()
+                    .replace("-", "");
+            String uploadUrl = baseUrl.replaceAll("/+$", "")
+                    + "/file-ajaxUpload-"
+                    + uid
+                    + "-bug-"
+                    + URLEncoder.encode(remoteBugId, StandardCharsets.UTF_8)
+                    + ".html?field="
+                    + field
+                    + "&dir=image";
+            HttpResponse<String> response = sendBytes(
+                    "POST",
+                    uploadUrl,
+                    token,
+                    body.toByteArray(),
+                    "multipart/form-data; boundary=" + boundary,
+                    baseUrl.replaceAll("/+$", "")
+                            + "/bug-view-"
+                            + URLEncoder.encode(
+                                    remoteBugId,
+                                    StandardCharsets.UTF_8)
+                            + ".html");
+            try {
+                JsonNode uploaded = parseResponse(response);
+                int error = uploaded.path("error").asInt(0);
+                if (error == 0
+                        && !uploaded.path("url").asText("").isBlank()) {
+                    return uploaded;
+                }
+                String message = errorText(uploaded);
+                DomainException failure = new DomainException(
+                        message.isEmpty()
+                                ? "禅道编辑器未返回测试截图地址"
+                                : message);
+                if (isFileFormatFailure(message)) {
+                    lastFormatError = failure;
+                    continue;
+                }
+                throw failure;
+            } catch (DomainException exception) {
+                if (response.statusCode() == 403
+                        || "Not allowed".equalsIgnoreCase(
+                        exception.getMessage().trim())) {
+                    throw new DomainException(
+                            "禅道编辑器拒绝上传测试截图，请确认当前账号可在 Bug 备注中上传图片后重试");
+                }
+                if (isFileFormatFailure(exception.getMessage())) {
+                    lastFormatError = exception;
+                    continue;
+                }
+                throw exception;
+            }
+        }
+        throw lastFormatError == null
+                ? new DomainException("禅道编辑器未返回测试截图地址")
+                : lastFormatError;
+    }
 
-        HttpResponse<String> response = sendBytes(
-                "POST",
-                apiBase(baseUrl) + "/files",
-                token,
-                body.toByteArray(),
-                "multipart/form-data; boundary=" + boundary);
-        return parseResponse(response);
+    private static boolean isFileFormatFailure(String message) {
+        String value = message == null ? "" : message;
+        return value.contains("文件格式")
+                || value.toLowerCase(Locale.ROOT).contains("file format");
     }
 
     private static void writeMultipartField(
@@ -740,6 +1132,36 @@ public final class HttpZentaoGateway implements ZentaoGateway {
         }
     }
 
+    static String uploadedFileUrl(
+            String baseUrl,
+            String id,
+            String filename,
+            String rawUrl) {
+        String directUrl = absoluteUploadUrl(baseUrl, rawUrl);
+        if (!directUrl.isBlank()) return directUrl;
+        String fileId = id == null
+                ? ""
+                : id.replaceAll("[^A-Za-z0-9_-]", "");
+        if (fileId.isBlank()) return "";
+        String extension = "";
+        String safeName = safeFilename(filename);
+        int separator = safeName.lastIndexOf('.');
+        if (separator >= 0 && separator < safeName.length() - 1) {
+            String candidate = safeName.substring(separator + 1)
+                    .toLowerCase(Locale.ROOT)
+                    .replaceAll("[^a-z0-9]", "");
+            if (candidate.length() <= 10) {
+                extension = "." + candidate;
+            }
+        }
+        if (!fileId.matches(".*\\.[A-Za-z0-9]{1,10}$")) {
+            fileId += extension;
+        }
+        return baseUrl.replaceAll("/+$", "")
+                + "/file-read-"
+                + fileId;
+    }
+
     private static boolean hasBugComment(
             JsonNode bugResponse,
             String marker) {
@@ -755,11 +1177,23 @@ public final class HttpZentaoGateway implements ZentaoGateway {
     public MediaFile fetchMedia(
             String baseUrl,
             String token,
+            String remoteBugId,
             String source) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(ZentaoBaseUrl.resolveAsset(baseUrl, source))
                 .timeout(Duration.ofSeconds(20))
-                .header("Accept", "image/*");
+                .header("Accept", "image/*")
+                .header("X-Requested-With", "XMLHttpRequest");
+        if (remoteBugId != null && !remoteBugId.isBlank()) {
+            builder.header(
+                    "Referer",
+                    ZentaoBaseUrl.normalize(baseUrl)
+                            + "/bug-view-"
+                            + URLEncoder.encode(
+                                    remoteBugId,
+                                    StandardCharsets.UTF_8)
+                            + ".html");
+        }
         if (token != null && !token.isBlank()) {
             builder.header("token", token);
             String cookie = cookieHeader(mediaCookies.get(token));
@@ -860,12 +1294,17 @@ public final class HttpZentaoGateway implements ZentaoGateway {
             String url,
             String token,
             byte[] body,
-            String contentType) {
+            String contentType,
+            String referer) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .timeout(Duration.ofSeconds(60))
                 .header("Accept", "application/json")
-                .header("Content-Type", contentType);
+                .header("Content-Type", contentType)
+                .header("X-Requested-With", "XMLHttpRequest");
+        if (referer != null && !referer.isBlank()) {
+            builder.header("Referer", referer);
+        }
         if (token != null && !token.isBlank()) {
             builder.header("token", token);
             String cookie = cookieHeader(mediaCookies.get(token));
@@ -946,6 +1385,198 @@ public final class HttpZentaoGateway implements ZentaoGateway {
         return "";
     }
 
+    private Map<String, String> loginWebSession(
+            String baseUrl,
+            String username,
+            String password) {
+        String normalizedBase = ZentaoBaseUrl.normalize(baseUrl);
+        Map<String, String> cookies = new LinkedHashMap<>();
+        HttpResponse<String> refresh;
+        try {
+            refresh = httpClient.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(
+                                    normalizedBase
+                                            + "/user-refreshRandom.html"))
+                            .timeout(Duration.ofSeconds(20))
+                            .header("Accept", "text/plain, */*")
+                            .header(
+                                    "X-Requested-With",
+                                    "XMLHttpRequest")
+                            .GET()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(
+                            StandardCharsets.UTF_8));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "禅道网页登录请求已中断",
+                    exception);
+        } catch (IOException | IllegalArgumentException exception) {
+            throw new DomainException(
+                    "无法建立禅道网页登录会话");
+        }
+        rememberCookies(cookies, refresh);
+        String random = refresh.body() == null
+                ? ""
+                : refresh.body().trim();
+        if (refresh.statusCode() >= 400
+                || !random.matches("\\d{4,16}")) {
+            throw new DomainException(
+                    "禅道网页登录会话初始化失败，请检查访问地址");
+        }
+
+        String form = "account="
+                + URLEncoder.encode(
+                        username == null ? "" : username,
+                        StandardCharsets.UTF_8)
+                + "&password="
+                + md5Hex(md5Hex(password == null ? "" : password)
+                        + random)
+                + "&passwordStrength=3"
+                + "&keepLogin=0"
+                + "&verifyRand="
+                + URLEncoder.encode(random, StandardCharsets.UTF_8)
+                + "&referer="
+                + URLEncoder.encode(
+                        normalizedBase + "/",
+                        StandardCharsets.UTF_8)
+                + "&captcha=";
+        HttpResponse<String> login;
+        try {
+            login = httpClient.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(
+                                    normalizedBase
+                                            + "/user-login.json"))
+                            .timeout(Duration.ofSeconds(30))
+                            .header(
+                                    "Accept",
+                                    "application/json, text/javascript, */*; q=0.01")
+                            .header(
+                                    "X-Requested-With",
+                                    "XMLHttpRequest")
+                            .header(
+                                    "Cookie",
+                                    cookieHeader(cookies))
+                            .header(
+                                    "Referer",
+                                    normalizedBase + "/user-login.html")
+                            .header(
+                                    "Content-Type",
+                                    "application/x-www-form-urlencoded; charset=UTF-8")
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    form,
+                                    StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(
+                            StandardCharsets.UTF_8));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "禅道网页登录请求已中断",
+                    exception);
+        } catch (IOException | IllegalArgumentException exception) {
+            throw new DomainException(
+                    "无法建立禅道网页登录会话");
+        }
+        rememberCookies(cookies, login);
+        JsonNode result = parseResponse(login);
+        String status = result.path("status").asText(
+                result.path("result").asText(""));
+        if (!"success".equalsIgnoreCase(status)) {
+            throw new DomainException(
+                    "禅道网页登录失败，请检查账号验证码或登录权限");
+        }
+        return cookies;
+    }
+
+    private void verifyBuildBugLink(
+            String baseUrl,
+            String token,
+            String remoteBuildId,
+            List<String> remoteBugIds) {
+        JsonNode root = request(
+                "GET",
+                apiBase(baseUrl)
+                        + "/builds/"
+                        + pathSegment(remoteBuildId, "禅道构建 ID 无效"),
+                token,
+                null);
+        List<String> linkedBugIds = remoteIdList(
+                root.path("build").path("bugs"));
+        if (!linkedBugIds.containsAll(
+                remoteBugIds.stream()
+                        .filter(value -> value != null
+                                && !value.isBlank())
+                        .toList())) {
+            throw new DomainException(
+                    "禅道未确认构建与 Bug 的关联，请检查账号权限后重试");
+        }
+    }
+
+    private void verifyBuildBugUnlink(
+            String baseUrl,
+            String token,
+            String remoteBuildId,
+            String remoteBugId) {
+        JsonNode root = request(
+                "GET",
+                apiBase(baseUrl)
+                        + "/builds/"
+                        + pathSegment(remoteBuildId, "禅道构建 ID 无效"),
+                token,
+                null);
+        List<String> linkedBugIds = remoteIdList(
+                root.path("build").path("bugs"));
+        if (linkedBugIds.contains(remoteBugId)) {
+            throw new DomainException(
+                    "禅道未确认构建与 Bug 的取消关联，请检查账号权限后重试");
+        }
+    }
+
+    private static void rememberCookies(
+            Map<String, String> cookies,
+            HttpResponse<?> response) {
+        for (String rawCookie : response.headers().allValues("Set-Cookie")) {
+            if (rawCookie == null || rawCookie.isBlank()) continue;
+            String pair = rawCookie.split(";", 2)[0].trim();
+            int separator = pair.indexOf('=');
+            if (separator <= 0) continue;
+            cookies.put(
+                    pair.substring(0, separator),
+                    pair.substring(separator + 1));
+        }
+    }
+
+    private static String pathSegment(
+            String value,
+            String errorMessage) {
+        if (value == null || !value.matches("\\d{1,18}")) {
+            throw new DomainException(errorMessage);
+        }
+        return value;
+    }
+
+    private static String md5Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(
+                    MessageDigest.getInstance("MD5")
+                            .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "当前 JDK 不支持禅道登录密码摘要",
+                    exception);
+        }
+    }
+
+    private static String cookieHeader(Map<String, String> cookies) {
+        if (cookies == null || cookies.isEmpty()) return "";
+        return cookies.entrySet().stream()
+                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(java.util.stream.Collectors.joining("; "));
+    }
+
     private static String cookieHeader(List<String> cookies) {
         if (cookies == null || cookies.isEmpty()) return "";
         List<String> pairs = new ArrayList<>();
@@ -992,6 +1623,27 @@ public final class HttpZentaoGateway implements ZentaoGateway {
             if (value.isArray()) return value;
         }
         return null;
+    }
+
+    private static List<String> remoteIdList(JsonNode value) {
+        if (value == null || value.isNull()) return List.of();
+        List<String> ids = new ArrayList<>();
+        if (value.isArray()) {
+            for (JsonNode item : value) {
+                String id = item.isObject()
+                        ? firstText(item, "id", "bug", "value")
+                        : item.asText("").trim();
+                if (!id.isEmpty()) ids.add(id);
+            }
+        } else {
+            String raw = value.asText("").trim();
+            if (!raw.isEmpty()) {
+                for (String id : raw.split("[,，\\s]+")) {
+                    if (!id.isBlank()) ids.add(id.trim());
+                }
+            }
+        }
+        return List.copyOf(new LinkedHashSet<>(ids));
     }
 
     private static JsonNode responseNode(JsonNode root, String field) {

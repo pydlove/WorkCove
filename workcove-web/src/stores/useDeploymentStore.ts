@@ -1,6 +1,10 @@
 import { defineStore } from 'pinia'
 
-import { executeDeploymentScript } from '@/api/deployments'
+import {
+  getDeploymentExecution,
+  startDeploymentScript,
+} from '@/api/deployments'
+import { ApiError } from '@/api/http'
 import {
   loadLocalDeployments,
   newDeploymentId,
@@ -8,6 +12,7 @@ import {
 } from '@/services/localDeployments'
 import type {
   DeploymentConfig,
+  DeploymentExecutionResponse,
   DeploymentInput,
   DeploymentRun,
 } from '@/types/deployment'
@@ -15,6 +20,31 @@ import { DEFAULT_WORKSPACE_ID } from '@/types/workspace'
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '部署执行失败'
+}
+
+function responseToRun(
+  deployment: DeploymentConfig,
+  response: DeploymentExecutionResponse,
+): DeploymentRun {
+  return {
+    id: response.jobId || newDeploymentId(),
+    jobId: response.jobId,
+    workspaceId: deployment.workspaceId,
+    deploymentId: deployment.id,
+    deploymentName: deployment.name,
+    serverId: deployment.serverId,
+    serverName: deployment.serverName,
+    status: response.status,
+    exitCode: response.exitCode,
+    summary: response.summary,
+    output: response.output,
+    startedAt: response.startedAt,
+    finishedAt: response.finishedAt,
+  }
+}
+
+function isRunning(run: DeploymentRun) {
+  return run.status === 'RUNNING'
 }
 
 export const useDeploymentStore = defineStore('deployments', {
@@ -61,9 +91,16 @@ export const useDeploymentStore = defineStore('deployments', {
         name: input.name.trim(),
         serverId: input.serverId,
         serverName: input.serverName.trim(),
-        remoteDirectory: input.remoteDirectory.trim(),
+        remoteDirectory: '',
         scriptFilename: input.scriptFilename.trim(),
         scriptContent: input.scriptContent,
+        projectPaths: [
+          ...new Set(
+            (input.projectPaths ?? existing?.projectPaths ?? [])
+              .map((projectPath) => projectPath.trim())
+              .filter(Boolean),
+          ),
+        ],
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       }
@@ -142,35 +179,29 @@ export const useDeploymentStore = defineStore('deployments', {
       this.persist()
       return removed
     },
-    async executeDeployment(id: string) {
+    upsertRun(run: DeploymentRun) {
+      const existing = this.runs.some((item) => item.id === run.id)
+      this.runs = existing
+        ? this.runs.map((item) => (item.id === run.id ? run : item))
+        : [run, ...this.runs].slice(0, 200)
+      this.persist()
+      return run
+    },
+    async startDeployment(id: string) {
       const deployment = this.deployments.find((item) => item.id === id)
       if (!deployment) throw new Error('部署配置不存在')
       if (deployment.serverId === null) {
         throw new Error('请先为部署配置选择服务器')
       }
 
-      const startedAt = new Date().toISOString()
-      let run: DeploymentRun
+      const submittedAt = new Date().toISOString()
       try {
-        const result = await executeDeploymentScript(deployment)
-        run = {
-          id: newDeploymentId(),
-          workspaceId: deployment.workspaceId,
-          deploymentId: deployment.id,
-          deploymentName: deployment.name,
-          serverId: deployment.serverId,
-          serverName: deployment.serverName,
-          status: result.status,
-          exitCode: result.exitCode,
-          summary: result.summary,
-          output: result.output,
-          startedAt: result.startedAt,
-          finishedAt: result.finishedAt,
-        }
+        const result = await startDeploymentScript(deployment)
+        return this.upsertRun(responseToRun(deployment, result))
       } catch (error) {
-        const finishedAt = new Date().toISOString()
-        run = {
+        return this.upsertRun({
           id: newDeploymentId(),
+          jobId: '',
           workspaceId: deployment.workspaceId,
           deploymentId: deployment.id,
           deploymentName: deployment.name,
@@ -180,14 +211,88 @@ export const useDeploymentStore = defineStore('deployments', {
           exitCode: null,
           summary: errorMessage(error),
           output: `[平台] ${errorMessage(error)}\n`,
-          startedAt,
-          finishedAt,
+          startedAt: submittedAt,
+          finishedAt: new Date().toISOString(),
+        })
+      }
+    },
+    async refreshDeploymentRun(id: string) {
+      const run = this.runs.find((item) => item.id === id)
+      if (!run) throw new Error('执行记录不存在')
+      if (!isRunning(run) || !run.jobId) return run
+
+      try {
+        const result = await getDeploymentExecution(
+          run.jobId,
+          run.workspaceId,
+        )
+        return this.upsertRun({
+          ...run,
+          status: result.status,
+          exitCode: result.exitCode,
+          summary: result.summary,
+          output: result.output,
+          finishedAt: result.finishedAt,
+        })
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return this.upsertRun({
+            ...run,
+            status: 'FAILED',
+            summary: '后台部署任务不存在或已中断',
+            output:
+              run.output +
+              '\n[平台][ERROR] 后台部署任务不存在或已中断\n',
+            finishedAt: new Date().toISOString(),
+          })
+        }
+        throw error
+      }
+    },
+    markDeploymentRunFailed(id: string, summary: string) {
+      const run = this.runs.find((item) => item.id === id)
+      if (!run) throw new Error('执行记录不存在')
+      return this.upsertRun({
+        ...run,
+        status: 'FAILED',
+        summary,
+        output: `${run.output}\n[平台][ERROR] ${summary}\n`,
+        finishedAt: new Date().toISOString(),
+      })
+    },
+    async waitForDeploymentRun(id: string) {
+      const deadline = Date.now() + 21 * 60 * 1000
+      let run = this.runs.find((item) => item.id === id)
+      if (!run) throw new Error('执行记录不存在')
+      let failures = 0
+      while (isRunning(run) && Date.now() < deadline) {
+        await new Promise((resolve) => {
+          globalThis.setTimeout(resolve, 1000)
+        })
+        try {
+          run = await this.refreshDeploymentRun(id)
+          failures = 0
+        } catch (error) {
+          failures += 1
+          if (failures >= 3) {
+            return this.markDeploymentRunFailed(
+              id,
+              `读取部署状态失败：${errorMessage(error)}`,
+            )
+          }
         }
       }
-
-      this.runs = [run, ...this.runs].slice(0, 200)
-      this.persist()
+      if (run && isRunning(run)) {
+        return this.markDeploymentRunFailed(
+          id,
+          '等待部署执行结果超时',
+        )
+      }
       return run
+    },
+    async executeDeployment(id: string) {
+      const run = await this.startDeployment(id)
+      return this.waitForDeploymentRun(run.id)
     },
   },
 })

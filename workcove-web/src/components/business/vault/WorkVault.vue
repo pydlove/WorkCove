@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   Fingerprint,
+  Globe2,
   KeyRound,
   Lock,
   LockKeyhole,
@@ -70,6 +71,7 @@ import type {
 } from '@/types/vault'
 import { DEFAULT_VAULT_CATEGORY } from '@/types/vault'
 import { openWebsiteUrl } from '@/utils/openWebsite'
+import { vaultEntryUrls } from '@/utils/vaultCredentialMatch'
 
 type VaultState = 'checking' | 'locked' | 'unlocked'
 
@@ -148,7 +150,13 @@ const filteredEntries = computed(() => {
       return false
     }
     if (!keyword) return true
-    return `${entry.name} ${entry.username} ${entry.url} ${entry.category}`
+    return [
+      entry.name,
+      entry.username,
+      ...vaultEntryUrls(entry),
+      entry.category,
+    ]
+      .join(' ')
       .toLocaleLowerCase('zh-CN')
       .includes(keyword)
   })
@@ -290,7 +298,10 @@ async function unlockWithTouchId() {
   unlocking.value = true
   errorMessage.value = ''
   try {
-    const secret = await bridge.unlockTouchIdSecret(auth.email)
+    const secret = await bridge.unlockTouchIdSecret(
+      auth.email,
+      props.unlockMinutes,
+    )
     const result = await unlockVaultWithPassword(
       secret,
       props.unlockMinutes,
@@ -298,6 +309,7 @@ async function unlockWithTouchId() {
     applyUnlock(result.expiresAt)
     await loadEntries()
   } catch (error) {
+    await bridge.resetTouchIdSession?.(auth.email).catch(() => undefined)
     errorMessage.value = errorText(error)
   } finally {
     unlocking.value = false
@@ -359,6 +371,9 @@ async function lockNow() {
   } catch {
     // Local state must still be cleared if the server is unavailable.
   }
+  await window.workCoveDesktop
+    ?.resetTouchIdSession?.(auth.email)
+    .catch(() => undefined)
   state.value = 'locked'
   expiresAt.value = null
   password.value = ''
@@ -456,12 +471,17 @@ async function copyText(value: string, key: string) {
   }, 1600)
 }
 
-async function openEntryUrl(entry: VaultEntry) {
-  if (!entry.url) return
-  const error = await openWebsiteUrl(entry.url)
+async function openEntryUrl(entry: VaultEntry, targetUrl = '') {
+  const url = targetUrl || vaultEntryUrls(entry)[0]
+  if (!url) return
+  const error = await openWebsiteUrl(url)
   if (error) {
     errorMessage.value = `无法打开网址：${error}`
   }
+}
+
+function vaultUrlLabel(url: string) {
+  return url.replace(/^https?:\/\//, '').replace(/\/$/, '')
 }
 
 async function changeEntryCategory(entry: VaultEntry, category: string) {
@@ -472,7 +492,7 @@ async function changeEntryCategory(entry: VaultEntry, category: string) {
       name: entry.name,
       username: entry.username,
       password: '',
-      url: entry.url,
+      urls: vaultEntryUrls(entry),
       category,
       notes: entry.notes,
     })
@@ -684,6 +704,15 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => props.unlockMinutes,
+  () => {
+    void window.workCoveDesktop
+      ?.resetTouchIdSession?.(auth.email)
+      .catch(() => undefined)
+  },
+)
+
 watch(workspaceId, async () => {
   vaultLoadGeneration += 1
   loadingEntries.value = false
@@ -772,9 +801,9 @@ onBeforeUnmount(() => {
               {{
                 nativeTouchIdEnabled &&
                 (!passkeyEnabled || !platformPasskeyReady)
-                  ? '使用当前 Mac 指纹解锁'
+                  ? `使用当前 Mac 指纹解锁 · ${unlockDurationLabel}`
                   : platformPasskeyReady
-                  ? '使用当前 Mac 指纹解锁'
+                  ? `使用当前 Mac 指纹解锁 · ${unlockDurationLabel}`
                   : '当前浏览器不支持平台指纹验证'
               }}
             </small>
@@ -937,7 +966,10 @@ onBeforeUnmount(() => {
             v-for="entry in pagedEntries"
             :key="entry.id"
             class="vault-row"
-            :class="{ 'vault-row--revealed': revealedId === entry.id }"
+            :class="{
+              'vault-row--revealed': revealedId === entry.id,
+              'vault-row--multi-url': vaultEntryUrls(entry).length > 1,
+            }"
           >
             <span class="vault-row__icon">
               <KeyRound :size="18" />
@@ -954,16 +986,38 @@ onBeforeUnmount(() => {
               title="快速切换密码分类"
               @change="changeEntryCategory(entry, $event)"
             />
-            <button
-              v-if="entry.url"
-              class="vault-row__url"
-              type="button"
-              :title="entry.url"
-              @click="openEntryUrl(entry)"
+            <div
+              class="vault-row__urls"
+              :title="
+                vaultEntryUrls(entry).length
+                  ? vaultEntryUrls(entry).join('\n')
+                  : '未关联网站'
+              "
             >
-              {{ entry.url.replace(/^https?:\/\//, '') }}
-              <ArrowUpRight :size="11" />
-            </button>
+              <template v-if="vaultEntryUrls(entry).length">
+                <button
+                  v-for="url in vaultEntryUrls(entry).slice(0, 2)"
+                  :key="url"
+                  class="vault-row__url"
+                  type="button"
+                  :title="url"
+                  @click="openEntryUrl(entry, url)"
+                >
+                  <Globe2 :size="11" />
+                  <span>{{ vaultUrlLabel(url) }}</span>
+                  <ArrowUpRight :size="10" />
+                </button>
+                <span
+                  v-if="vaultEntryUrls(entry).length > 2"
+                  class="vault-row__url-more"
+                >
+                  还有 {{ vaultEntryUrls(entry).length - 2 }} 个网站
+                </span>
+              </template>
+              <span v-else class="vault-row__url-empty">
+                未关联网站
+              </span>
+            </div>
             <time :datetime="entry.updatedAt">
               {{ formatDate(entry.updatedAt) }}
             </time>
@@ -1048,7 +1102,7 @@ onBeforeUnmount(() => {
     <UiDialog
       v-if="touchIdSetupOpen"
       title="启用触控 ID"
-      description="输入登录密码完成验证。密码会由 macOS 安全存储加密保存，并只在触控 ID 验证通过后读取。"
+      :description="`输入登录密码完成验证。密码会由 macOS 安全存储加密保存，指纹授权与密码验证共用${unlockDurationLabel}有效期。`"
       height="auto"
       @close="closeTouchIdSetup"
     >
@@ -1415,7 +1469,7 @@ onBeforeUnmount(() => {
 }
 
 .vault-row {
-  --vault-url-column: clamp(110px, 18vw, 180px);
+  --vault-url-column: clamp(150px, 20vw, 220px);
 
   display: grid;
   min-height: 62px;
@@ -1427,6 +1481,10 @@ onBeforeUnmount(() => {
   padding: 0 var(--space-4);
   border-bottom: 1px solid var(--line-soft);
   transition: background var(--duration-fast) var(--ease-apple);
+}
+
+.vault-row--multi-url {
+  min-height: 78px;
 }
 
 .vault-row:hover {
@@ -1478,22 +1536,41 @@ onBeforeUnmount(() => {
   justify-self: start;
 }
 
-.vault-row__url {
-  display: inline-flex;
+.vault-row__urls {
+  display: flex;
   grid-column: 4;
   min-width: 0;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 3px;
+}
+
+.vault-row__url {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
   padding: 0;
   overflow: hidden;
   color: var(--accent);
   font-size: var(--font-caption);
+  line-height: var(--line-caption);
   text-align: left;
   text-decoration: none;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   background: transparent;
   border: 0;
+}
+
+.vault-row__url > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-row__url > svg {
+  flex: 0 0 auto;
 }
 
 .vault-row__url:hover,
@@ -1501,6 +1578,17 @@ onBeforeUnmount(() => {
   color: var(--accent-strong);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.vault-row__url-more,
+.vault-row__url-empty {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+}
+
+.vault-row__url-empty {
+  font-style: italic;
 }
 
 .vault-row time {
@@ -1515,7 +1603,7 @@ onBeforeUnmount(() => {
   display: flex;
   grid-column: 6;
   align-items: center;
-  gap: var(--space-2);
+  gap: 5px;
 }
 
 .vault-row__actions button {
@@ -1615,7 +1703,7 @@ onBeforeUnmount(() => {
   }
 
   .vault-row__category,
-  .vault-row__url,
+  .vault-row__urls,
   .vault-row time {
     display: none;
   }

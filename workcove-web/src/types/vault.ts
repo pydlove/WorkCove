@@ -12,6 +12,7 @@ export interface VaultEntry {
   name: string
   username: string
   url: string
+  urls: string[]
   category: string
   notes: string
   updatedAt: string
@@ -28,7 +29,7 @@ export interface VaultEntryInput {
   name: string
   username: string
   password: string
-  url: string
+  urls: string[]
   category: string
   notes: string
 }

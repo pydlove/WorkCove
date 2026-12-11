@@ -1,8 +1,8 @@
 # 8小时工作台 Web 前端样式规范
 
-> 版本：v1.0
+> 版本：v1.2
 >
-> 生效日期：2026-10-27
+> 生效日期：2026-11-02
 >
 > 适用范围：`workcove-web` 全部页面、组件和新增前端能力
 >
@@ -278,7 +278,47 @@ macOS 对话框内使用左右排布：
 - 灰色轨道、白色滑块、当前项 500 字重。
 - 不使用彩色胶囊表示选中。
 
-### 7.4 窗口控制
+### 7.4 设置卡片与设置行
+
+统一使用：
+
+- `components/ui/SettingsCard.vue`
+- `components/ui/SettingsRow.vue`
+
+所有设置页、偏好页和账号安全页必须通过上述两个组件组织卡片与设置行，业务组件只负责业务内容和控件，不得自行复制 `settings-group`、标题栏、行高、分隔线或响应式布局。
+
+卡片结构：
+
+```text
+┌ 设置卡片 ───────────────────────────────┐
+│ 标题栏：surface-secondary + 发丝线       │
+├─────────────────────────────────────────┤
+│ 标题 + 说明                      控件区域 │
+│ 标题 + 说明                      控件区域 │
+└─────────────────────────────────────────┘
+```
+
+硬约束：
+
+- 卡片使用 `--canvas-raised`、`--radius-panel`、`--shadow-panel`，不再额外增加 1px 外框。
+- 标题栏使用 `--surface-secondary` 和底部 `--line-soft`；标题 13px、500 字重。
+- 设置行默认最小高度 72px，水平内边距 `--space-4`，行与行之间不重复绘制分隔线。
+- 设置行桌面端左右排布，`760px` 以下自动上下堆叠，控件不得被挤压变形。
+- 控件宽度只能使用三档：`auto` 自适应内容、`form` 最大 320px、`wide` 最大 420px。
+- 开关统一使用 `data-settings-switch`，由 `SettingsRow` 提供尺寸、轨道、滑块、焦点和禁用状态；业务页不得重新定义开关视觉。
+- 卡片标题栏如需操作按钮，通过 `SettingsCard` 的 `#actions` 插槽提供。
+- 图标或其他前置元素通过 `#leading` 插槽提供，不单独重建标题栏。
+- 说明文字和业务状态优先使用 11px 辅助字号，不得通过缩小到 10px 以下解决空间问题。
+- 应用内“设置 → 设计系统 → 样式规范”必须展示同一套 `SettingsCard` / `SettingsRow` 实例。
+
+明确禁止：
+
+- 在业务页面继续写 `class="settings-group"` 或复制卡片外壳。
+- 为每个设置行单独添加边框、阴影或背景形成“线框图”。
+- 在账号安全、外观、通用、集成等页面各自定义不同的行高和控件宽度。
+- 使用 `!important` 覆盖设置卡片内部样式。
+
+### 7.5 窗口控制
 
 真实窗口使用 `components/ui/TrafficLights.vue`：
 
@@ -549,12 +589,14 @@ pnpm build
 | ActionMenu | `components/ui/UiActionMenu.vue` | 已落地 |
 | FormField | `components/ui/UiFormField.vue` | 已落地 |
 | SegmentedControl | `components/ui/UiSegmentedControl.vue` | 已落地 |
+| SettingsCard | `components/ui/SettingsCard.vue` | 已落地 |
+| SettingsRow | `components/ui/SettingsRow.vue` | 已落地 |
 | Dialog | `components/ui/UiDialog.vue` | 已落地 |
 | TrafficLights | `components/ui/TrafficLights.vue` | 已落地 |
 | BrandMark | `components/ui/BrandMark.vue` | 已落地 |
 | FidgetSpinner | `components/ui/UiFidgetSpinner.vue` | 已落地 |
 
-后续需要新增 Checkbox、Switch、Toast、Table、Tabs、Menu 等组件时，继续放在 `components/ui/`，并沿用本规范的尺寸、变体和可访问性要求。
+后续需要新增 Switch、Toast、Table、Tabs、Menu 等组件时，继续放在 `components/ui/`，并沿用本规范的尺寸、变体和可访问性要求。
 
 ## 17. 变更原则
 

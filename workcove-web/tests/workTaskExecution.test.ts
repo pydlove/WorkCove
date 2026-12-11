@@ -4,6 +4,9 @@ import test from 'node:test'
 import {
   applyWorkTaskExecutionUpdate,
   normalizeWorkTask,
+  workTaskListSummary,
+  workTaskMatchesFilter,
+  workTaskTitleFromDescription,
 } from '../src/services/userTasks.ts'
 import type { WorkTask } from '../src/types/workbench.ts'
 
@@ -34,6 +37,74 @@ test('normalizes legacy tasks into the current execution model', () => {
   assert.equal(normalized.executionStatus, 'completed')
   assert.equal(normalized.done, true)
   assert.equal(normalized.description, '验证 Codex 执行状态回写')
+})
+
+test('keeps checkbox state independent from execution status', () => {
+  const normalized = normalizeWorkTask(
+    {
+      ...task,
+      done: false,
+      executionStatus: 'completed',
+    },
+    'workspace-default',
+  )
+
+  assert.equal(normalized.executionStatus, 'completed')
+  assert.equal(normalized.done, false)
+})
+
+test('treats manually resolved tasks as completed filter entries', () => {
+  const resolved = {
+    ...task,
+    done: true,
+    executionStatus: 'todo' as const,
+  }
+  const failedButResolved = {
+    ...task,
+    done: true,
+    executionStatus: 'failed' as const,
+  }
+
+  assert.equal(workTaskMatchesFilter(resolved, 'completed'), true)
+  assert.equal(workTaskMatchesFilter(resolved, 'todo'), false)
+  assert.equal(workTaskMatchesFilter(resolved, 'running'), false)
+  assert.equal(
+    workTaskMatchesFilter(failedButResolved, 'completed'),
+    true,
+  )
+  assert.equal(workTaskMatchesFilter({ ...task }, 'todo'), true)
+})
+
+test('uses the first 20 description characters as the task list summary', () => {
+  const described = {
+    ...task,
+    description:
+      '自动化测试的用例要按菜单来划分，这样更合适，并覆盖全部场景。',
+  }
+
+  assert.equal(
+    workTaskListSummary(described),
+    '自动化测试的用例要按菜单来划分，这样更合...',
+  )
+  assert.equal(
+    workTaskListSummary({
+      ...task,
+      description: '  第一行\n第二行  ',
+    }),
+    '第一行 第二行',
+  )
+  assert.equal(
+    workTaskListSummary({
+      ...task,
+      title: '旧任务名称',
+      description: '',
+    }),
+    '旧任务名称',
+  )
+  assert.equal(
+    workTaskTitleFromDescription('  自动生成任务标题\n第二行  '),
+    '自动生成任务标题 第二行',
+  )
 })
 
 test('keeps valid task attachments and drops malformed rows', () => {
@@ -102,7 +173,7 @@ test('writes the final Codex result back to the task', () => {
   )
 
   assert.equal(updated.executionStatus, 'completed')
-  assert.equal(updated.done, true)
+  assert.equal(updated.done, false)
   assert.equal(updated.executionResult, '执行成功，验证通过。')
   assert.equal(updated.executionError, '')
   assert.equal(updated.updatedAt, '2026-10-28T12:30:00.000Z')

@@ -2,6 +2,7 @@ package com.pydlove.workcove.identity.infrastructure.persistence;
 
 import com.pydlove.workcove.identity.domain.model.AuthSession;
 import com.pydlove.workcove.identity.domain.model.SessionTokenHash;
+import com.pydlove.workcove.identity.domain.model.UserId;
 import com.pydlove.workcove.identity.domain.repository.AuthSessionRepository;
 import org.springframework.stereotype.Repository;
 
@@ -33,5 +34,14 @@ public class MyBatisAuthSessionRepository implements AuthSessionRepository {
     @Override
     public void deleteByTokenHash(SessionTokenHash tokenHash) {
         mapper.deleteByTokenHash(tokenHash.value());
+    }
+
+    @Override
+    public void deleteByUserIdExceptTokenHash(
+            UserId userId,
+            SessionTokenHash currentTokenHash) {
+        mapper.deleteByUserIdExceptTokenHash(
+                userId.value(),
+                currentTokenHash.value());
     }
 }

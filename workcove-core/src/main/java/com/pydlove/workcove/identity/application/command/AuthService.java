@@ -8,6 +8,7 @@ import com.pydlove.workcove.identity.domain.model.Email;
 import com.pydlove.workcove.identity.domain.model.PasswordHash;
 import com.pydlove.workcove.identity.domain.model.SessionTokenHash;
 import com.pydlove.workcove.identity.domain.model.User;
+import com.pydlove.workcove.identity.domain.model.UserId;
 import com.pydlove.workcove.identity.domain.port.PasswordHasher;
 import com.pydlove.workcove.identity.domain.port.SessionTokenCodec;
 import com.pydlove.workcove.identity.domain.repository.AuthSessionRepository;
@@ -25,7 +26,7 @@ import java.util.Optional;
 /** 注册、登录、会话校验和登出的统一用例入口。 */
 public class AuthService {
 
-    private static final int MIN_PASSWORD_LENGTH = 8;
+    private static final int MIN_PASSWORD_LENGTH = 6;
     private static final int MAX_PASSWORD_LENGTH = 128;
     private static final int MAX_SESSION_TOKEN_LENGTH = 128;
 
@@ -101,6 +102,44 @@ public class AuthService {
                 session.isRemembered());
     }
 
+    public void changePassword(
+            String rawToken,
+            ChangePasswordCommand command) {
+        if (command == null) {
+            throw new DomainException("请输入修改密码信息");
+        }
+        String currentPassword = command.currentPassword() == null
+                ? ""
+                : command.currentPassword();
+        if (currentPassword.isEmpty()) {
+            throw new DomainException("请输入当前密码");
+        }
+        requirePasswordPolicy(command.newPassword());
+        if (!command.newPassword().equals(command.confirmPassword())) {
+            throw new DomainException("两次输入的新密码不一致");
+        }
+        CurrentAuthSession current = currentSession(rawToken);
+        UserId userId = UserId.of(current.user().id());
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new AuthenticationException(
+                        "登录已失效，请重新登录"));
+        if (!passwordHasher.matches(
+                currentPassword,
+                user.getPasswordHash())) {
+            throw new DomainException("当前密码不正确");
+        }
+        if (passwordHasher.matches(
+                command.newPassword(),
+                user.getPasswordHash())) {
+            throw new DomainException("新密码不能与当前密码相同");
+        }
+        userRepository.save(user.withPasswordHash(
+                passwordHasher.hash(command.newPassword())));
+        sessionRepository.deleteByUserIdExceptTokenHash(
+                userId,
+                tokenCodec.hash(rawToken));
+    }
+
     public CurrentAuthSession currentSession(String rawToken) {
         Instant now = clock.instant();
         AuthSession session = findActiveSession(rawToken, now)
@@ -140,8 +179,14 @@ public class AuthService {
 
     private User requireUser(LoginCommand command) {
         Objects.requireNonNull(command, "登录命令");
+        int passwordLength = command.password() == null
+                ? 0
+                : command.password().codePointCount(
+                        0,
+                        command.password().length());
         if (command.email() == null || command.email().isBlank()
-                || command.password() == null || command.password().isEmpty()) {
+                || passwordLength < MIN_PASSWORD_LENGTH
+                || passwordLength > MAX_PASSWORD_LENGTH) {
             throw invalidCredentials();
         }
 

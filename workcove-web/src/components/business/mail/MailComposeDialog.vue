@@ -23,6 +23,7 @@ import UiDialog from '@/components/ui/UiDialog.vue'
 import { useMailStore } from '@/stores/useMailStore'
 import type {
   MailAccount,
+  MailContact,
   MailMessageDetail,
   MailRecipientInput,
 } from '@/types/mail'
@@ -53,6 +54,25 @@ const ccInput = ref(initialCc().map(formatRecipient).join(', '))
 const subjectInput = ref(initialSubject())
 const readReceipt = ref(false)
 const errorMessage = ref('')
+const activeRecipientField = ref<'to' | 'cc' | ''>('')
+const toInputElement = ref<HTMLInputElement | null>(null)
+const ccInputElement = ref<HTMLInputElement | null>(null)
+
+const contactByAddress = computed(
+  () =>
+    new Map(
+      mail.contacts.map((contact) => [
+        contact.address.toLocaleLowerCase('en-US'),
+        contact,
+      ]),
+    ),
+)
+const toSuggestions = computed(() =>
+  recipientSuggestions(toInput.value),
+)
+const ccSuggestions = computed(() =>
+  recipientSuggestions(ccInput.value),
+)
 
 const title = computed(() => {
   if (props.mode === 'reply') return '回复邮件'
@@ -77,14 +97,20 @@ function initialTo() {
   if (!props.message) return ''
   if (props.mode === 'reply') {
     return formatRecipient({
-      name: props.message.fromName,
+      name: displayNameForAddress(
+        props.message.fromAddress,
+        props.message.fromName,
+      ),
       address: props.message.fromAddress,
     })
   }
   if (props.mode === 'replyAll') {
     return uniqueRecipients([
       {
-        name: props.message.fromName,
+        name: displayNameForAddress(
+          props.message.fromAddress,
+          props.message.fromName,
+        ),
         address: props.message.fromAddress,
       },
       ...props.message.to,
@@ -123,8 +149,11 @@ function uniqueRecipients(recipients: MailRecipientInput[]) {
 }
 
 function formatRecipient(recipient: MailRecipientInput) {
-  if (!recipient.name) return recipient.address
-  return `${recipient.name} <${recipient.address}>`
+  const name =
+    recipient.name ||
+    displayNameForAddress(recipient.address, '')
+  if (!name) return recipient.address
+  return `${name} <${recipient.address}>`
 }
 
 function quotedBody(message: MailMessageDetail) {
@@ -133,7 +162,7 @@ function quotedBody(message: MailMessageDetail) {
     : `<pre>${escapeHtml(message.content)}</pre>`
   return [
     '<p><br></p>',
-    `<p class="mail-compose-quote-meta">在 ${escapeHtml(formatFullTime(message.receivedAt))}，${escapeHtml(message.fromName || message.fromAddress)} &lt;${escapeHtml(message.fromAddress)}&gt; 写道：</p>`,
+    `<p class="mail-compose-quote-meta">在 ${escapeHtml(formatFullTime(message.receivedAt))}，${escapeHtml(displayNameForAddress(message.fromAddress, message.fromName))} &lt;${escapeHtml(message.fromAddress)}&gt; 写道：</p>`,
     `<blockquote class="mail-compose-quote">${safeContent}</blockquote>`,
   ].join('')
 }
@@ -240,9 +269,80 @@ function parseRecipients(value: string) {
       continue
     }
     seen.add(address.toLowerCase())
-    result.push({ name, address })
+    result.push({
+      name:
+        name ||
+        displayNameForAddress(address, ''),
+      address,
+    })
   }
   return result
+}
+
+function displayNameForAddress(address: string, fallback = '') {
+  return (
+    contactByAddress.value.get(
+      address.trim().toLocaleLowerCase('en-US'),
+    )?.displayName ||
+    fallback ||
+    ''
+  )
+}
+
+function recipientSuggestions(value: string) {
+  const current = value.split(/[;,]/).at(-1)?.trim() ?? ''
+  const selected = new Set(
+    [...value.matchAll(/[^\s<>;,]+@[^\s<>;,]+/g)].map((match) =>
+      match[0].toLocaleLowerCase('en-US'),
+    ),
+  )
+  if (/^[^\s@]+@[^\s@]+$/.test(current)) {
+    selected.delete(current.toLocaleLowerCase('en-US'))
+  }
+  const keyword = current.toLocaleLowerCase('zh-CN')
+  return mail.contacts
+    .filter(
+      (contact) =>
+        !selected.has(contact.address.toLocaleLowerCase('en-US')),
+    )
+    .filter((contact) =>
+      keyword
+        ? [
+            contact.displayName,
+            contact.name,
+            contact.nickname,
+            contact.note,
+            contact.address,
+          ]
+            .join(' ')
+            .toLocaleLowerCase('zh-CN')
+            .includes(keyword)
+        : true,
+    )
+    .slice(0, 8)
+}
+
+function selectRecipient(contact: MailContact, field: 'to' | 'cc') {
+  const target = field === 'to' ? toInput : ccInput
+  const segments = target.value.split(/[;,]/)
+  segments[segments.length - 1] = formatRecipient({
+    name: contact.displayName,
+    address: contact.address,
+  })
+  target.value = `${segments.join(', ')}, `
+  activeRecipientField.value = field
+  void nextTick(() => {
+    const input =
+      field === 'to' ? toInputElement.value : ccInputElement.value
+    input?.focus()
+    input?.setSelectionRange(target.value.length, target.value.length)
+  })
+}
+
+function closeRecipientSuggestionsLater() {
+  window.setTimeout(() => {
+    activeRecipientField.value = ''
+  }, 120)
 }
 
 async function send() {
@@ -273,7 +373,7 @@ async function send() {
           : '',
       readReceipt: readReceipt.value,
     })
-    emit('notify', '邮件已发送')
+    emit('notify', '邮件已加入发送队列')
     emit('sent')
     emit('close')
   } catch (error) {
@@ -327,23 +427,77 @@ function escapeHtml(value: string) {
     <div class="mail-compose">
       <label class="mail-compose__field">
         <span>收件人</span>
-        <input
-          v-model="toInput"
-          type="text"
-          autocomplete="off"
-          placeholder="姓名 <name@example.com>，多个地址用逗号分隔"
-          aria-label="收件人"
-        />
+        <div class="mail-compose__recipient-field">
+          <input
+            ref="toInputElement"
+            v-model="toInput"
+            type="text"
+            autocomplete="off"
+            placeholder="昵称、备注或邮箱，多个地址用逗号分隔"
+            aria-label="收件人"
+            @focus="activeRecipientField = 'to'"
+            @blur="closeRecipientSuggestionsLater"
+          />
+          <div
+            v-if="
+              activeRecipientField === 'to' &&
+              toSuggestions.length
+            "
+            class="mail-compose__contact-suggestions"
+            role="listbox"
+            aria-label="通讯录收件人建议"
+          >
+            <button
+              v-for="contact in toSuggestions"
+              :key="`to-${contact.address}`"
+              type="button"
+              role="option"
+              @mousedown.prevent
+              @click="selectRecipient(contact, 'to')"
+            >
+              <strong>{{ contact.displayName }}</strong>
+              <code>{{ contact.address }}</code>
+              <small v-if="contact.note">{{ contact.note }}</small>
+            </button>
+          </div>
+        </div>
       </label>
       <label v-if="ccVisible" class="mail-compose__field">
         <span>抄送</span>
-        <input
-          v-model="ccInput"
-          type="text"
-          autocomplete="off"
-          placeholder="多个地址用逗号分隔"
-          aria-label="抄送"
-        />
+        <div class="mail-compose__recipient-field">
+          <input
+            ref="ccInputElement"
+            v-model="ccInput"
+            type="text"
+            autocomplete="off"
+            placeholder="昵称、备注或邮箱，多个地址用逗号分隔"
+            aria-label="抄送"
+            @focus="activeRecipientField = 'cc'"
+            @blur="closeRecipientSuggestionsLater"
+          />
+          <div
+            v-if="
+              activeRecipientField === 'cc' &&
+              ccSuggestions.length
+            "
+            class="mail-compose__contact-suggestions"
+            role="listbox"
+            aria-label="通讯录抄送建议"
+          >
+            <button
+              v-for="contact in ccSuggestions"
+              :key="`cc-${contact.address}`"
+              type="button"
+              role="option"
+              @mousedown.prevent
+              @click="selectRecipient(contact, 'cc')"
+            >
+              <strong>{{ contact.displayName }}</strong>
+              <code>{{ contact.address }}</code>
+              <small v-if="contact.note">{{ contact.note }}</small>
+            </button>
+          </div>
+        </div>
         <button
           type="button"
           @click="
@@ -496,6 +650,68 @@ function escapeHtml(value: string) {
   color: var(--text);
 }
 
+.mail-compose__recipient-field {
+  position: relative;
+  min-width: 0;
+}
+
+.mail-compose__contact-suggestions {
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + 7px);
+  left: 0;
+  display: flex;
+  width: min(460px, 74vw);
+  max-height: 260px;
+  padding: 4px;
+  overflow-y: auto;
+  flex-direction: column;
+  background: var(--dropdown-bg);
+  border: 1px solid var(--dropdown-border);
+  border-radius: var(--dropdown-radius);
+  box-shadow: var(--dropdown-shadow);
+}
+
+.mail-compose__contact-suggestions > button {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  padding: 7px 8px;
+  text-align: left;
+  background: transparent;
+  border-radius: var(--radius-control);
+}
+
+.mail-compose__contact-suggestions > button:hover {
+  background: var(--hover-bg);
+}
+
+.mail-compose__contact-suggestions strong,
+.mail-compose__contact-suggestions code,
+.mail-compose__contact-suggestions small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-compose__contact-suggestions strong {
+  color: var(--text);
+  font-size: var(--font-body);
+}
+
+.mail-compose__contact-suggestions code {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+}
+
+.mail-compose__contact-suggestions small {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
 .mail-compose__toolbar {
   display: flex;
   height: 38px;
@@ -599,16 +815,6 @@ function escapeHtml(value: string) {
   color: var(--text-subtle);
   font-size: var(--font-caption);
   background: transparent;
-}
-
-.mail-compose__spin {
-  animation: mail-compose-spin 800ms linear infinite;
-}
-
-@keyframes mail-compose-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (max-width: 620px) {

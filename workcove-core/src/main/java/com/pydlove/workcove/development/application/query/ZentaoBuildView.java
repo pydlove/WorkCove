@@ -2,6 +2,8 @@ package com.pydlove.workcove.development.application.query;
 
 import com.pydlove.workcove.development.domain.model.ZentaoBuild;
 
+import java.util.List;
+
 public record ZentaoBuildView(
         long id,
         String remoteId,
@@ -16,6 +18,7 @@ public record ZentaoBuildView(
         String buildDate,
         String description,
         String scmRevision,
+        List<String> bugIds,
         String lastSyncedAt) {
 
     public static ZentaoBuildView from(ZentaoBuild build) {
@@ -33,6 +36,7 @@ public record ZentaoBuildView(
                 build.buildDate(),
                 build.description(),
                 build.scmRevision(),
+                build.bugIds(),
                 build.lastSyncedAt().toString());
     }
 }

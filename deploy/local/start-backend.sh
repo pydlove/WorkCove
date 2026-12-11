@@ -10,6 +10,16 @@ BUILD_LOG="$LOG_DIR/backend-build.log"
 HEALTH_URL="http://127.0.0.1:8790/actuator/health"
 BACKEND_LABEL="com.workcove.local.backend"
 LAUNCHD_DOMAIN="gui/$(id -u)"
+RELEASE_INFO="$PROJECT_DIR/workcove-desktop/release-info.json"
+
+if [ -f "$RELEASE_INFO" ]; then
+  export WORKCOVE_VERSION="${WORKCOVE_VERSION:-$(
+    node -p "require(process.argv[1]).version" "$RELEASE_INFO"
+  )}"
+  export WORKCOVE_RELEASE_CODE="${WORKCOVE_RELEASE_CODE:-$(
+    node -p "require(process.argv[1]).releaseCode" "$RELEASE_INFO"
+  )}"
+fi
 
 mkdir -p "$LOG_DIR"
 

@@ -17,6 +17,9 @@ export interface SearchHistoryEntry {
   title: string
   subtitle: string
   createdAt: string
+  mailAccountId?: number
+  mailFolderPath?: string
+  mailUid?: string
 }
 
 function normalizeEntry(value: unknown): SearchHistoryEntry | null {
@@ -45,6 +48,16 @@ function normalizeEntry(value: unknown): SearchHistoryEntry | null {
     title: entry.title,
     subtitle: entry.subtitle,
     createdAt: entry.createdAt,
+    mailAccountId:
+      typeof entry.mailAccountId === 'number'
+        ? entry.mailAccountId
+        : undefined,
+    mailFolderPath:
+      typeof entry.mailFolderPath === 'string'
+        ? entry.mailFolderPath
+        : undefined,
+    mailUid:
+      typeof entry.mailUid === 'string' ? entry.mailUid : undefined,
   }
 }
 

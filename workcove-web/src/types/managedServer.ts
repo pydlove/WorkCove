@@ -1,5 +1,15 @@
 export type ServerTool = 'TERMIUS' | 'FILEZILLA'
 
+export interface ServerInventory {
+  operatingSystem: string
+  architecture: string
+  cpuModel: string
+  cpuCores: number
+  memoryBytes: number
+  diskBytes: number
+  probedAt: string
+}
+
 export interface ManagedServer {
   id: number
   workspaceId: string
@@ -8,6 +18,7 @@ export interface ManagedServer {
   port: number
   username: string
   hostKeyFingerprint: string | null
+  inventory: ServerInventory | null
   createdAt: string
   updatedAt: string
 }

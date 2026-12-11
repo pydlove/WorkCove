@@ -11,6 +11,7 @@ import {
 
 import UiButton from '@/components/ui/UiButton.vue'
 import UiInput from '@/components/ui/UiInput.vue'
+import SettingsCard from '@/components/ui/SettingsCard.vue'
 import { fileToSquareWebp } from '@/utils/image'
 
 const props = defineProps<{
@@ -64,22 +65,16 @@ function resetIcon() {
 </script>
 
 <template>
-  <section
+  <SettingsCard
     class="codex-identity-settings"
-    aria-labelledby="codex-identity-settings-title"
+    title="助手身份"
+    description="自定义工作区中显示的名称与图标。"
   >
-    <header>
-      <div>
-        <h2 id="codex-identity-settings-title">Codex 助手</h2>
-        <p>自定义 Codex 工作区中显示的名称与图标。</p>
-      </div>
-    </header>
-
     <div class="codex-identity-settings__row">
       <button
         class="codex-identity-settings__icon"
         type="button"
-        aria-label="上传 Codex 助手图标"
+        aria-label="上传助手图标"
         title="上传图标"
         @click="chooseIcon"
       >
@@ -103,7 +98,7 @@ function resetIcon() {
           v-model="nameModel"
           maxlength="24"
           placeholder="Codex"
-          aria-label="Codex 助手昵称"
+          aria-label="助手昵称"
         />
         <small>留空时使用默认名称 Codex。</small>
       </label>
@@ -132,36 +127,10 @@ function resetIcon() {
     >
       {{ errorMessage }}
     </p>
-  </section>
+  </SettingsCard>
 </template>
 
 <style scoped>
-.codex-identity-settings {
-  overflow: hidden;
-  background: var(--canvas-raised);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-panel);
-}
-
-.codex-identity-settings > header {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.codex-identity-settings h2 {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--font-body);
-  font-weight: var(--weight-emphasis);
-}
-
-.codex-identity-settings header p {
-  margin: var(--space-1) 0 0;
-  color: var(--text-subtle);
-  font-size: var(--font-caption);
-  line-height: var(--line-caption);
-}
-
 .codex-identity-settings__row {
   display: grid;
   grid-template-columns: 46px minmax(0, 1fr) auto;

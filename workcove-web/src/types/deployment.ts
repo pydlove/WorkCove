@@ -1,4 +1,8 @@
-export type DeploymentRunStatus = 'SUCCESS' | 'FAILED' | 'TIMEOUT'
+export type DeploymentRunStatus =
+  | 'RUNNING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'TIMEOUT'
 
 export interface DeploymentConfig {
   id: string
@@ -9,12 +13,14 @@ export interface DeploymentConfig {
   remoteDirectory: string
   scriptFilename: string
   scriptContent: string
+  projectPaths: string[]
   createdAt: string
   updatedAt: string
 }
 
 export interface DeploymentRun {
   id: string
+  jobId: string
   workspaceId: string
   deploymentId: string
   deploymentName: string
@@ -25,7 +31,7 @@ export interface DeploymentRun {
   summary: string
   output: string
   startedAt: string
-  finishedAt: string
+  finishedAt: string | null
 }
 
 export interface DeploymentState {
@@ -42,13 +48,15 @@ export interface DeploymentInput {
   remoteDirectory: string
   scriptFilename: string
   scriptContent: string
+  projectPaths?: string[]
 }
 
 export interface DeploymentExecutionResponse {
+  jobId: string
   status: DeploymentRunStatus
   exitCode: number | null
   summary: string
   output: string
   startedAt: string
-  finishedAt: string
+  finishedAt: string | null
 }

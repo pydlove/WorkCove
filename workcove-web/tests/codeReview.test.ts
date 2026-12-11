@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { CodeReviewRecord } from '../src/types/codeReview.ts'
+import type { CodexTask } from '../src/types/codex.ts'
 import {
+  codeReviewPatchFromTask,
   codeReviewPrompt,
   codeReviewRepairPrompt,
   parseCodeReviewResult,
+  sanitizeLegacyCodeReviewRecord,
 } from '../src/utils/codeReview.ts'
 
 function review(): CodeReviewRecord {
@@ -34,6 +37,9 @@ function review(): CodeReviewRecord {
     additions: 120,
     deletions: 24,
     focus: '重点检查权限',
+    origin: 'manual',
+    zentaoBugId: null,
+    zentaoBugRemoteId: '',
     status: 'reviewing',
     summary: '',
     findings: [],
@@ -59,6 +65,11 @@ test('builds a branch-scoped, read-only review prompt', () => {
   assert.match(prompt, /重点检查权限/)
   assert.match(prompt, /提交时间范围：2026-10-29/)
   assert.match(prompt, /<CODE_REVIEW_RESULT>/)
+  assert.match(prompt, /不要仅因为文件路径或类型就要求人工审核/)
+  assert.doesNotMatch(
+    prompt,
+    /高风险文件的修改必须进入人工审核/,
+  )
 })
 
 test('parses a pass verdict', () => {
@@ -77,7 +88,7 @@ test('parses a pass verdict', () => {
   assert.equal(result?.findings.length, 0)
 })
 
-test('high-risk files always require manual review', () => {
+test('a concrete warning does not require manual review by itself', () => {
   const result = parseCodeReviewResult(`
 <CODE_REVIEW_RESULT>
 {
@@ -96,11 +107,11 @@ test('high-risk files always require manual review', () => {
 </CODE_REVIEW_RESULT>
 `)
 
-  assert.equal(result?.verdict, 'manual')
-  assert.equal(result?.findings[0]?.needsManual, true)
+  assert.equal(result?.verdict, 'pass')
+  assert.equal(result?.findings[0]?.needsManual, false)
 })
 
-test('changed high-risk files are manual even when Codex returns pass', () => {
+test('high-risk file paths do not create manual review items', () => {
   const result = parseCodeReviewResult(
     `
 <CODE_REVIEW_RESULT>
@@ -114,11 +125,31 @@ test('changed high-risk files are manual even when Codex returns pass', () => {
     ['src/services/order.ts', 'src/auth/session.ts'],
   )
 
+  assert.equal(result?.verdict, 'pass')
+  assert.deepEqual(result?.findings, [])
+})
+
+test('blocking findings still require manual review', () => {
+  const result = parseCodeReviewResult(`
+<CODE_REVIEW_RESULT>
+{
+  "verdict": "pass",
+  "summary": "迁移可能删除现有字段。",
+  "findings": [{
+    "title": "迁移不可逆",
+    "file": "db/migration/V3__change.sql",
+    "line": 1,
+    "severity": "blocking",
+    "needsManual": false,
+    "reason": "DROP COLUMN 可能导致数据丢失。",
+    "suggestion": "确认备份和回滚方案。"
+  }]
+}
+</CODE_REVIEW_RESULT>
+`)
+
   assert.equal(result?.verdict, 'manual')
-  assert.deepEqual(
-    result?.findings.map((finding) => finding.file),
-    ['src/auth/session.ts'],
-  )
+  assert.equal(result?.findings[0]?.severity, 'blocking')
 })
 
 test('malformed output never becomes an automatic approval', () => {
@@ -126,6 +157,21 @@ test('malformed output never becomes an automatic approval', () => {
     parseCodeReviewResult('Codex 检查完成，没有问题。'),
     null,
   )
+})
+
+test('an interrupted review is recorded as stopped, not failed', () => {
+  const completedAt = '2026-10-30T10:00:00.000Z'
+  const patch = codeReviewPatchFromTask(review(), {
+    id: 'review-task',
+    status: 'interrupted',
+    completedAt,
+    error: 'Codex 初审已手动停止。',
+    response: '',
+  } as CodexTask)
+
+  assert.equal(patch.status, 'stopped')
+  assert.equal(patch.summary, 'Codex 初审已手动停止。')
+  assert.equal(patch.reviewedAt, completedAt)
 })
 
 test('repair prompt contains confirmed review scope and notes', () => {
@@ -148,4 +194,75 @@ test('repair prompt contains confirmed review scope and notes', () => {
   assert.match(prompt, /src\/example\.ts:10/)
   assert.match(prompt, /需要补充失败场景测试/)
   assert.match(prompt, /不要自动提交/)
+})
+
+test('post-commit manual findings are recorded without blocking delivery', () => {
+  const record = review()
+  record.origin = 'zentao-plan'
+  record.zentaoBugId = 31887
+  record.zentaoBugRemoteId = '31887'
+  const patch = codeReviewPatchFromTask(record, {
+    id: 'review-task',
+    status: 'completed',
+    completedAt: '2026-10-30T10:00:00.000Z',
+    error: '',
+    response: `
+<CODE_REVIEW_RESULT>
+{
+  "verdict": "manual",
+  "summary": "权限判断需要人工确认。",
+  "findings": [{
+    "title": "权限分支需要确认",
+    "file": "src/auth/session.ts",
+    "line": 42,
+    "severity": "warning",
+    "needsManual": true,
+    "reason": "本次提交修改了会话校验。",
+    "suggestion": "人工确认过期会话行为。"
+  }]
+}
+</CODE_REVIEW_RESULT>
+`,
+  } as CodexTask)
+
+  assert.equal(patch.status, 'pending_manual')
+  assert.equal(patch.findings?.length, 1)
+  assert.equal(patch.findings?.[0]?.needsManual, true)
+  assert.doesNotMatch(JSON.stringify(patch), /push|提交失败/)
+})
+
+test('legacy path-based risk items are removed when Codex passed', () => {
+  const record = review()
+  record.status = 'pending_manual'
+  record.summary = 'Codex 初审发现需要人工确认的内容。'
+  record.rawResult = `
+<CODE_REVIEW_RESULT>
+{
+  "verdict": "pass",
+  "summary": "迁移文件已检查，未发现具体问题。",
+  "findings": []
+}
+</CODE_REVIEW_RESULT>
+`
+  record.findings = [
+    {
+      id: 'finding-risk-abc',
+      title: '高风险文件改动需人工确认',
+      file: 'audit/audit-impl/src/main/resources/task/migration/mysql/3.2.7.1/V1.sql',
+      line: null,
+      severity: 'warning',
+      needsManual: true,
+      reason: '旧版系统按文件类型强制标记。',
+      suggestion: '无需人工确认。',
+      status: 'pending',
+    },
+  ]
+
+  const normalized = sanitizeLegacyCodeReviewRecord(record)
+  assert.equal(normalized.status, 'passed')
+  assert.deepEqual(normalized.findings, [])
+  assert.equal(
+    normalized.summary,
+    '迁移文件已检查，未发现具体问题。',
+  )
 })

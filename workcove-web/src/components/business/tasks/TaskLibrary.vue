@@ -8,12 +8,12 @@ import {
   FileImage,
   FileText,
   ImagePlus,
-  LoaderCircle,
   Paperclip,
   Pencil,
   Plus,
   Search,
   Trash2,
+  Undo2,
   X,
 } from '@lucide/vue'
 import {
@@ -27,6 +27,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiCheckbox from '@/components/ui/UiCheckbox.vue'
 import UiConfirmDialog from '@/components/ui/UiConfirmDialog.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
+import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
 import UiFormField from '@/components/ui/UiFormField.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiPagination from '@/components/ui/UiPagination.vue'
@@ -36,7 +37,16 @@ import UiSelect from '@/components/ui/UiSelect.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
 import { usePagination } from '@/composables/usePagination'
 import { uploadCodexAttachment } from '@/api/codex'
+import {
+  workTaskDisplayText,
+  workTaskExecutionStatus,
+  workTaskListSummary,
+  workTaskMatchesFilter,
+  workTaskTitleFromDescription,
+  type WorkTaskFilter,
+} from '@/services/userTasks'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type {
   TaskExecutionStatus,
   TaskPriority,
@@ -46,11 +56,12 @@ import type {
   WorkTaskProjectOption,
 } from '@/types/workbench'
 
-type TaskFilter = 'all' | 'todo' | 'running' | 'completed'
+type TaskFilter = WorkTaskFilter
 
 const props = defineProps<{
   tasks: WorkTask[]
   projects: WorkTaskProjectOption[]
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const emit = defineEmits<{
@@ -61,11 +72,12 @@ const emit = defineEmits<{
   execute: [task: WorkTask]
   executeBatch: [tasks: WorkTask[]]
   openCodex: [sessionId: string]
+  searchRequestHandled: [nonce: number]
 }>()
 
 const searchQuery = ref('')
 const workspaceStore = useWorkspaceStore()
-const filter = ref<TaskFilter>('all')
+const filter = ref<TaskFilter>('todo')
 const editorOpen = ref(false)
 const editingTask = ref<WorkTask | null>(null)
 const deleteTarget = ref<WorkTask | null>(null)
@@ -80,8 +92,7 @@ const attachments = ref<WorkTaskAttachment[]>([])
 const attachmentUploading = ref(false)
 const attachmentError = ref('')
 const attachmentDragActive = ref(false)
-const form = reactive<WorkTaskInput>({
-  title: '',
+const form = reactive<Omit<WorkTaskInput, 'title'>>({
   description: '',
   attachments: [],
   project: '收件箱',
@@ -119,11 +130,15 @@ const projectOptions = computed(() => [
 ])
 
 function executionStatus(task: WorkTask): TaskExecutionStatus {
-  return task.executionStatus ?? (task.done ? 'completed' : 'todo')
+  return workTaskExecutionStatus(task)
+}
+
+function taskDisplayStatus(task: WorkTask): TaskExecutionStatus {
+  return task.done ? 'completed' : executionStatus(task)
 }
 
 function statusLabel(task: WorkTask) {
-  const status = executionStatus(task)
+  const status = taskDisplayStatus(task)
   if (status === 'running') return '执行中'
   if (status === 'completed') return '已完成'
   if (status === 'failed') return '执行失败'
@@ -132,8 +147,8 @@ function statusLabel(task: WorkTask) {
 }
 
 function statusIcon(task: WorkTask) {
-  const status = executionStatus(task)
-  if (status === 'running') return LoaderCircle
+  const status = taskDisplayStatus(task)
+  if (status === 'running') return UiFidgetSpinner
   if (status === 'completed') return CheckCircle2
   if (status === 'failed' || status === 'interrupted') return Clock3
   return Circle
@@ -184,16 +199,7 @@ function resultText(task: WorkTask) {
 }
 
 function taskMatchesFilter(task: WorkTask, value: TaskFilter) {
-  if (value === 'all') return true
-  const status = executionStatus(task)
-  if (value === 'todo') {
-    return (
-      status === 'todo' ||
-      status === 'failed' ||
-      status === 'interrupted'
-    )
-  }
-  return status === value
+  return workTaskMatchesFilter(task, value)
 }
 
 const filteredTasks = computed(() => {
@@ -255,6 +261,18 @@ const {
 } = usePagination(
   filteredTasks,
   () => `${filter.value}\n${searchQuery.value}`,
+)
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    filter.value = 'all'
+    searchQuery.value = request.text
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
 )
 
 watch(
@@ -375,7 +393,6 @@ function removeAttachment(id: string) {
 }
 
 function resetForm() {
-  form.title = ''
   form.description = ''
   form.attachments = []
   form.project = '收件箱'
@@ -395,8 +412,8 @@ function openCreate() {
 
 function openEdit(task: WorkTask) {
   editingTask.value = task
-  form.title = task.title
-  form.description = task.description ?? ''
+  form.description =
+    task.description?.trim() || task.title
   form.attachments = [...(task.attachments ?? [])]
   attachments.value = [...(task.attachments ?? [])]
   form.project = task.project || '收件箱'
@@ -421,17 +438,17 @@ function closeEditor() {
 }
 
 function submitForm() {
-  const title = form.title.trim()
-  if (!title) {
-    formError.value = '请输入任务名称'
+  const description = form.description.trim()
+  if (!description) {
+    formError.value = '请输入任务说明'
     return
   }
   const project = props.projects.find(
     (item) => item.path === form.projectPath,
   )
   const input: WorkTaskInput = {
-    title: title.slice(0, 200),
-    description: form.description.trim().slice(0, 20_000),
+    title: workTaskTitleFromDescription(description),
+    description: description.slice(0, 20_000),
     attachments: [...attachments.value],
     project: (project?.name || form.project).trim().slice(0, 80) || '收件箱',
     projectPath: project?.path ?? '',
@@ -538,7 +555,7 @@ function executionActionLabel(task: WorkTask) {
       <UiSearchInput
         v-model="searchQuery"
         label="搜索任务"
-        placeholder="搜索任务、项目或执行结果"
+        placeholder="搜索任务说明、项目或执行结果"
       />
       <UiSegmentedControl
         v-model="filter"
@@ -561,8 +578,10 @@ function executionActionLabel(task: WorkTask) {
         :key="task.id"
         class="task-library__row"
         :class="{
-          'task-library__row--done':
-            executionStatus(task) === 'completed',
+          'task-library__row--completed':
+            taskDisplayStatus(task) === 'completed',
+          'task-library__row--manually-resolved': task.done,
+          'task-library__row--checked': task.done,
           'task-library__row--result':
             hasExecutionResult(task),
         }"
@@ -570,7 +589,7 @@ function executionActionLabel(task: WorkTask) {
         :tabindex="hasExecutionResult(task) ? 0 : undefined"
         :aria-label="
           hasExecutionResult(task)
-            ? `查看任务“${task.title}”的执行结果`
+            ? `查看任务“${workTaskListSummary(task)}”的执行结果`
             : undefined
         "
         @click="openTaskRow(task)"
@@ -582,8 +601,8 @@ function executionActionLabel(task: WorkTask) {
           type="button"
           :aria-label="
             task.done
-              ? `将“${task.title}”标记为未完成`
-              : `完成“${task.title}”`
+              ? `将“${workTaskListSummary(task)}”恢复为未解决`
+              : `手动将“${workTaskListSummary(task)}”标记为已解决`
           "
           @click.stop="emit('toggle', task.id)"
           @keydown.stop
@@ -597,18 +616,16 @@ function executionActionLabel(task: WorkTask) {
 
         <div class="task-library__copy">
           <header>
-            <h3>{{ task.title }}</h3>
+            <h3 :title="workTaskDisplayText(task)">
+              {{ workTaskListSummary(task) }}
+            </h3>
             <span
               class="task-library__status"
-              :class="`task-library__status--${executionStatus(task)}`"
+              :class="`task-library__status--${taskDisplayStatus(task)}`"
             >
               <component
                 :is="statusIcon(task)"
                 :size="12"
-                :class="{
-                  'task-library__spin':
-                    executionStatus(task) === 'running',
-                }"
               />
               {{ statusLabel(task) }}
             </span>
@@ -619,13 +636,6 @@ function executionActionLabel(task: WorkTask) {
               {{ priorityLabel(task.priority) }}
             </span>
           </header>
-          <p
-            v-if="task.description"
-            class="task-library__description"
-            :title="task.description"
-          >
-            {{ task.description }}
-          </p>
           <div class="task-library__meta">
             <span>{{ task.project || '收件箱' }}</span>
             <span>更新于 {{ updatedLabel(task) }}</span>
@@ -661,18 +671,39 @@ function executionActionLabel(task: WorkTask) {
             :disabled="executionStatus(task) === 'running' && !task.codexSessionId"
             @click="executeTask(task)"
           >
-            <LoaderCircle
+            <UiFidgetSpinner
               v-if="executionStatus(task) === 'running'"
-              class="task-library__spin"
               :size="13"
             />
             <Bot v-else :size="13" />
             {{ executionActionLabel(task) }}
           </UiButton>
           <button
+            class="task-library__resolve-action"
+            :class="{
+              'task-library__resolve-action--resolved': task.done,
+            }"
+            type="button"
+            :aria-label="
+              task.done
+                ? `将“${workTaskListSummary(task)}”恢复为未解决`
+                : `手动将“${workTaskListSummary(task)}”标记为已解决`
+            "
+            :title="
+              task.done
+                ? '恢复为未解决'
+                : '手动标记为已解决'
+            "
+            @click="emit('toggle', task.id)"
+          >
+            <Undo2 v-if="task.done" :size="13" />
+            <CheckCircle2 v-else :size="13" />
+            {{ task.done ? '恢复' : '解决' }}
+          </button>
+          <button
             class="task-library__icon-action"
             type="button"
-            :aria-label="`编辑任务 ${task.title}`"
+            :aria-label="`编辑任务 ${workTaskListSummary(task)}`"
             title="编辑任务"
             @click="openEdit(task)"
           >
@@ -681,7 +712,7 @@ function executionActionLabel(task: WorkTask) {
           <button
             class="task-library__icon-action task-library__icon-action--danger"
             type="button"
-            :aria-label="`删除任务 ${task.title}`"
+            :aria-label="`删除任务 ${workTaskListSummary(task)}`"
             title="删除任务"
             @click="requestDelete(task)"
           >
@@ -724,7 +755,7 @@ function executionActionLabel(task: WorkTask) {
       height="tall"
       max-height="min(760px, calc(100dvh - 32px))"
       scroll-mode="body"
-      initial-focus="#task-title"
+      initial-focus="#task-description"
       @close="closeEditor"
     >
       <form
@@ -741,21 +772,10 @@ function executionActionLabel(task: WorkTask) {
         @drop.prevent="handleAttachmentDrop"
       >
         <UiFormField
-          label="任务名称"
-          control-id="task-title"
-          required
-        >
-          <UiInput
-            id="task-title"
-            v-model="form.title"
-            maxlength="200"
-            placeholder="例如：修复邮件同步失败"
-          />
-        </UiFormField>
-        <UiFormField
           label="任务说明"
           control-id="task-description"
           hint="写清目标、约束和验收方式，可直接粘贴截图，也可以上传图片和文件。"
+          required
         >
           <UiTextarea
             id="task-description"
@@ -814,9 +834,8 @@ function executionActionLabel(task: WorkTask) {
             "
             @click="openAttachmentPicker"
           >
-            <LoaderCircle
+            <UiFidgetSpinner
               v-if="attachmentUploading"
-              class="task-library__spin"
               :size="15"
             />
             <ImagePlus v-else :size="15" />
@@ -896,7 +915,7 @@ function executionActionLabel(task: WorkTask) {
     <UiConfirmDialog
       v-if="deleteTarget"
       title="删除这个任务？"
-      :description="`「${deleteTarget.title}」及其执行结果将从当前账号中移除。`"
+      :description="`「${workTaskListSummary(deleteTarget)}」及其执行结果将从当前账号中移除。`"
       warning="删除后无法恢复，但不会删除 Codex 会话记录。"
       confirm-label="删除任务"
       @close="deleteTarget = null"
@@ -906,7 +925,7 @@ function executionActionLabel(task: WorkTask) {
     <UiDialog
       v-if="resultTask"
       title="执行结果"
-      :description="resultTask.title"
+      :description="workTaskDisplayText(resultTask)"
       size="wide"
       height="tall"
       scroll-mode="body"
@@ -917,7 +936,7 @@ function executionActionLabel(task: WorkTask) {
           <span>{{ resultTask.project || '收件箱' }}</span>
           <span
             class="task-library__status"
-            :class="`task-library__status--${executionStatus(resultTask)}`"
+            :class="`task-library__status--${taskDisplayStatus(resultTask)}`"
           >
             <component
               :is="statusIcon(resultTask)"
@@ -950,7 +969,7 @@ function executionActionLabel(task: WorkTask) {
             v-model="batchSearchQuery"
             type="search"
             aria-label="搜索可批量执行的任务"
-            placeholder="搜索任务名称、说明或项目"
+            placeholder="搜索任务说明或项目"
           />
         </label>
         <div v-if="batchTasks.length" class="task-batch__list">
@@ -965,13 +984,15 @@ function executionActionLabel(task: WorkTask) {
           >
             <UiCheckbox
               :model-value="batchSelectedIds.includes(task.id)"
-              :label="`选择任务 ${task.title}`"
+              :label="`选择任务 ${workTaskListSummary(task)}`"
               @update:model-value="
                 toggleBatchTask(task.id, $event)
               "
             />
             <span class="task-batch__copy">
-              <strong>{{ task.title }}</strong>
+              <strong :title="workTaskDisplayText(task)">
+                {{ workTaskListSummary(task) }}
+              </strong>
               <small>
                 {{ task.project || '收件箱' }}
                 · {{ statusLabel(task) }}
@@ -1123,7 +1144,7 @@ function executionActionLabel(task: WorkTask) {
   display: grid;
   min-height: 64px;
   min-width: 0;
-  grid-template-columns: 22px minmax(0, 1fr) 172px;
+  grid-template-columns: 22px minmax(0, 1fr) 232px;
   align-items: center;
   gap: var(--space-3);
   padding: 7px var(--space-2);
@@ -1161,7 +1182,7 @@ function executionActionLabel(task: WorkTask) {
   border-color: var(--accent);
 }
 
-.task-library__row--done .task-library__check {
+.task-library__row--checked .task-library__check {
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -1188,7 +1209,8 @@ function executionActionLabel(task: WorkTask) {
   white-space: nowrap;
 }
 
-.task-library__row--done .task-library__copy h3 {
+.task-library__row--completed .task-library__copy h3,
+.task-library__row--manually-resolved .task-library__copy h3 {
   color: var(--text-muted);
   text-decoration: line-through;
 }
@@ -1249,17 +1271,6 @@ function executionActionLabel(task: WorkTask) {
 
 .task-library__priority--low {
   color: var(--system-blue);
-}
-
-.task-library__description {
-  display: -webkit-box;
-  overflow: hidden;
-  margin: 2px 0 0;
-  color: var(--text-muted);
-  font-size: var(--font-caption);
-  line-height: 16px;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
 }
 
 .task-library__meta {
@@ -1333,7 +1344,7 @@ function executionActionLabel(task: WorkTask) {
 
 .task-library__actions {
   display: flex;
-  width: 172px;
+  width: 232px;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-1);
@@ -1341,6 +1352,44 @@ function executionActionLabel(task: WorkTask) {
 
 .task-library__execute {
   width: 108px;
+}
+
+.task-library__resolve-action {
+  display: inline-flex;
+  width: 54px;
+  height: 26px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 6px;
+  color: var(--system-green);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+  background: color-mix(
+    in srgb,
+    var(--system-green) 8%,
+    transparent
+  );
+  border-radius: var(--radius-control);
+}
+
+.task-library__resolve-action:hover {
+  background: color-mix(
+    in srgb,
+    var(--system-green) 14%,
+    transparent
+  );
+}
+
+.task-library__resolve-action--resolved {
+  color: var(--text-muted);
+  background: var(--surface-inset);
+}
+
+.task-library__resolve-action--resolved:hover {
+  color: var(--text);
+  background: var(--hover-bg);
 }
 
 .task-library__icon-action {
@@ -1542,16 +1591,6 @@ function executionActionLabel(task: WorkTask) {
   margin: 0;
   color: var(--system-red);
   font-size: var(--font-caption);
-}
-
-.task-library__spin {
-  animation: task-library-spin 0.8s linear infinite;
-}
-
-@keyframes task-library-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (max-width: 760px) {

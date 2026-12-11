@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pydlove.workcove.development.domain.model.CodexAttachment;
 import com.pydlove.workcove.development.domain.port.CodexGateway;
+import com.pydlove.workcove.shared.domain.CodexSessionBusyException;
+import com.pydlove.workcove.shared.domain.CodexTurnInactiveException;
+import com.pydlove.workcove.shared.domain.CodexUnavailableException;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -31,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -117,7 +121,10 @@ public final class ProcessCodexGateway implements CodexGateway {
         }
         params.put("approvalPolicy", "never");
         params.put("sandbox", sandboxMode(sandbox));
-        return request("thread/resume", params);
+        return requestWithArchivedRecovery(
+                "thread/resume",
+                params,
+                threadId);
     }
 
     @Override
@@ -128,17 +135,67 @@ public final class ProcessCodexGateway implements CodexGateway {
             List<CodexAttachment> attachments,
             String model,
             String reasoningEffort,
+            String sandbox,
             List<String> writableRoots) {
-        return request(
+        Map<String, Object> params = turnParams(
+                threadId,
+                text,
+                cwd,
+                attachments,
+                model,
+                reasoningEffort,
+                sandbox,
+                writableRoots);
+        return requestWithArchivedRecovery(
                 "turn/start",
-                turnParams(
-                        threadId,
-                        text,
-                        cwd,
-                        attachments,
-                        model,
-                        reasoningEffort,
-                        writableRoots));
+                params,
+                threadId);
+    }
+
+    private Map<String, Object> requestWithArchivedRecovery(
+            String method,
+            Map<String, Object> params,
+            String threadId) {
+        return requestWithArchivedRecovery(
+                method,
+                params,
+                threadId,
+                this::request);
+    }
+
+    Map<String, Object> requestWithArchivedRecovery(
+            String method,
+            Map<String, Object> params,
+            String threadId,
+            BiFunction<
+                    String,
+                    Map<String, Object>,
+                    Map<String, Object>> requester) {
+        try {
+            return requester.apply(method, params);
+        } catch (IllegalStateException exception) {
+            if (!isArchivedThreadError(exception)) throw exception;
+            Map<String, Object> unarchiveParams = new LinkedHashMap<>();
+            unarchiveParams.put(
+                    "threadId",
+                    requireText(threadId, "会话 ID 无效"));
+            requester.apply("thread/unarchive", unarchiveParams);
+            return requester.apply(method, params);
+        }
+    }
+
+    static boolean isArchivedThreadError(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null
+                    && message.contains("is archived")
+                    && message.contains("codex unarchive")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     @Override
@@ -168,6 +225,7 @@ public final class ProcessCodexGateway implements CodexGateway {
                 attachments,
                 null,
                 null,
+                null,
                 null);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("threadId", startParams.get("threadId"));
@@ -185,6 +243,7 @@ public final class ProcessCodexGateway implements CodexGateway {
             List<CodexAttachment> attachments,
             String model,
             String reasoningEffort,
+            String sandbox,
             List<String> writableRoots) {
         List<Map<String, Object>> input = new ArrayList<>();
         if (text != null && !text.isBlank()) {
@@ -223,12 +282,25 @@ public final class ProcessCodexGateway implements CodexGateway {
         if (reasoningEffort != null && !reasoningEffort.isBlank()) {
             params.put("effort", reasoningEffort.trim());
         }
-        if (writableRoots != null && !writableRoots.isEmpty()) {
+        String sandboxMode = sandboxMode(sandbox);
+        if ("danger-full-access".equals(sandboxMode)) {
+            params.put(
+                    "sandboxPolicy",
+                    Map.of("type", "dangerFullAccess"));
+        } else if ("read-only".equals(sandboxMode)) {
+            params.put(
+                    "sandboxPolicy",
+                    Map.of(
+                            "type", "readOnly",
+                            "networkAccess", false));
+        } else {
             List<String> rootValues = new ArrayList<>();
             if (cwd != null && !cwd.isBlank()) {
                 rootValues.add(cwd);
             }
-            rootValues.addAll(writableRoots);
+            if (writableRoots != null) {
+                rootValues.addAll(writableRoots);
+            }
             List<String> roots = rootValues.stream()
                     .filter(value -> value != null && !value.isBlank())
                     .map(String::trim)
@@ -237,14 +309,12 @@ public final class ProcessCodexGateway implements CodexGateway {
                     .map(Path::toString)
                     .distinct()
                     .toList();
-            if (!roots.isEmpty()) {
-                params.put("sandboxPolicy", Map.of(
-                        "type", "workspaceWrite",
-                        "writableRoots", roots,
-                        "networkAccess", true,
-                        "excludeTmpdirEnvVar", false,
-                        "excludeSlashTmp", false));
-            }
+            params.put("sandboxPolicy", Map.of(
+                    "type", "workspaceWrite",
+                    "writableRoots", roots,
+                    "networkAccess", true,
+                    "excludeTmpdirEnvVar", false,
+                    "excludeSlashTmp", false));
         }
         return params;
     }
@@ -432,7 +502,7 @@ public final class ProcessCodexGateway implements CodexGateway {
         addConfigOverride(
                 arguments,
                 "mcp_servers.workcove_browser.default_tools_approval_mode",
-                tomlString("auto"));
+                tomlString("approve"));
         return arguments;
     }
 
@@ -652,8 +722,25 @@ public final class ProcessCodexGateway implements CodexGateway {
     private Map<String, Object> request(
             String method,
             Map<String, Object> params) {
-        ensureStarted();
-        return requestOnRunningServer(method, params);
+        try {
+            ensureStarted();
+            return requestOnRunningServer(method, params);
+        } catch (CodexRequestTimeoutException exception) {
+            close();
+            emitBridgeExit(
+                    "Codex app-server 请求超时，已自动重启并重试："
+                            + method);
+            try {
+                ensureStarted();
+                return requestOnRunningServer(method, params);
+            } catch (RuntimeException retryException) {
+                close();
+                throw new CodexUnavailableException(
+                        "Codex app-server 无响应，已自动重启并重试，但仍未恢复："
+                                + method,
+                        retryException);
+            }
+        }
     }
 
     private Map<String, Object> requestOnRunningServer(
@@ -690,12 +777,46 @@ public final class ProcessCodexGateway implements CodexGateway {
             throw new IllegalStateException("Codex 请求已中断", exception);
         } catch (TimeoutException exception) {
             pending.remove(id);
-            throw new IllegalStateException("Codex 请求超时：" + method);
+            throw new CodexRequestTimeoutException(
+                    "Codex 请求超时：" + method,
+                    exception);
         } catch (ExecutionException exception) {
             Throwable cause = exception.getCause();
+            String detail = cause == null
+                    ? "Codex 请求失败"
+                    : cause.getMessage();
+            if (detail != null
+                    && detail.contains("already has an active writer")) {
+                throw new CodexSessionBusyException(
+                        "Codex 当前会话已有任务在写入，请等待任务结束后重试",
+                        cause);
+            }
+            if (isInactiveCodexTurnError(detail)) {
+                throw new CodexTurnInactiveException(
+                        detail,
+                        cause);
+            }
             throw new IllegalStateException(
-                    cause == null ? "Codex 请求失败" : cause.getMessage(),
+                    detail,
                     cause);
+        }
+    }
+
+    static boolean isInactiveCodexTurnError(String detail) {
+        if (detail == null) return false;
+        String normalized = detail.toLowerCase(Locale.ROOT);
+        return normalized.contains("no active turn to steer")
+                || normalized.contains("thread not found")
+                || normalized.contains("session not found");
+    }
+
+    private static final class CodexRequestTimeoutException
+            extends IllegalStateException {
+
+        private CodexRequestTimeoutException(
+                String message,
+                Throwable cause) {
+            super(message, cause);
         }
     }
 

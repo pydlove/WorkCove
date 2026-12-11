@@ -5,6 +5,8 @@ import java.time.Instant;
 public record MailSyncResult(
         int folderCount,
         int messageCount,
-        Instant syncedAt
+        Instant syncedAt,
+        long operationId,
+        boolean queued
 ) {
 }

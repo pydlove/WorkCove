@@ -24,6 +24,28 @@ function normalizeBrowserStartUrl(rawValue) {
   return normalizeHttpUrl(rawValue)
 }
 
+function normalizeBrowserFaviconUrl(rawValue) {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) return ''
+  const value = rawValue.trim()
+  if (/^data:image\/[a-z0-9.+-]+[;,]/i.test(value)) return value
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : ''
+  } catch {
+    return ''
+  }
+}
+
+function isSameOriginNavigation(rawUrl, rawOrigin) {
+  try {
+    return new URL(String(rawUrl)).origin === new URL(String(rawOrigin)).origin
+  } catch {
+    return false
+  }
+}
+
 function normalizeBrowserBounds(rawBounds, contentBounds) {
   if (!rawBounds || typeof rawBounds !== 'object') {
     throw new Error('浏览器区域无效')
@@ -65,9 +87,43 @@ function nextBrowserTabId(tabIds, closingTabId) {
   return ids[closingIndex + 1] ?? ids[closingIndex - 1] ?? ''
 }
 
+function orderedBrowserTabs(tabs) {
+  return (Array.isArray(tabs) ? tabs : [])
+    .map((tab, index) => ({ tab, index }))
+    .sort((left, right) =>
+      Number(Boolean(right.tab?.pinned)) -
+        Number(Boolean(left.tab?.pinned)) ||
+      left.index - right.index)
+    .map((item) => item.tab)
+}
+
+function browserTabIdsForCloseOthers(tabs, tabId) {
+  return orderedBrowserTabs(tabs)
+    .filter((tab) =>
+      tab?.id &&
+      tab.id !== tabId &&
+      !tab.pinned)
+    .map((tab) => tab.id)
+}
+
+function browserTabIdsToRight(tabs, tabId) {
+  const ordered = orderedBrowserTabs(tabs)
+  const index = ordered.findIndex((tab) => tab?.id === tabId)
+  if (index < 0) return []
+  return ordered
+    .slice(index + 1)
+    .filter((tab) => tab?.id && !tab.pinned)
+    .map((tab) => tab.id)
+}
+
 module.exports = {
+  browserTabIdsForCloseOthers,
+  browserTabIdsToRight,
+  isSameOriginNavigation,
   nextBrowserTabId,
   normalizeBrowserBounds,
+  normalizeBrowserFaviconUrl,
   normalizeBrowserStartUrl,
   normalizeHttpUrl,
+  orderedBrowserTabs,
 }

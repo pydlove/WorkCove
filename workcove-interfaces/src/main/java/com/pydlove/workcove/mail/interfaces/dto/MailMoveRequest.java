@@ -5,6 +5,7 @@ public record MailMoveRequest(
         long accountId,
         String folder,
         String uid,
+        String messageId,
         String targetFolder
 ) {
 }

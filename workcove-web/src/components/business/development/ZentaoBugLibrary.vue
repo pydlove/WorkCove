@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import {
+  AlertTriangle,
   BadgeCheck,
+  Ban,
   Bot,
   Bug,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CircleCheck,
   CloudUpload,
   Eye,
@@ -11,15 +15,21 @@ import {
   FileText,
   FlaskConical,
   FolderKanban,
+  History,
   Images,
   ListChecks,
+  Link2,
   MessageSquareText,
   PackageCheck,
   Plus,
   RefreshCw,
   Search,
   Settings2,
+  ShieldCheck,
+  ShieldQuestion,
   Trash2,
+  UserRoundCheck,
+  Workflow,
   Wrench,
   X,
 } from '@lucide/vue'
@@ -35,11 +45,17 @@ import {
 } from 'vue'
 import DOMPurify from 'dompurify'
 
+import ZentaoBugBuildDialog from '@/components/business/development/ZentaoBugBuildDialog.vue'
 import ZentaoBugPlanDialog from '@/components/business/development/ZentaoBugPlanDialog.vue'
+import ZentaoBuildBugLinkDialog from '@/components/business/development/ZentaoBuildBugLinkDialog.vue'
 import ZentaoBuildCreateDialog from '@/components/business/development/ZentaoBuildCreateDialog.vue'
+import ZentaoBuildTransferVerificationDialog from '@/components/business/development/ZentaoBuildTransferVerificationDialog.vue'
 import ZentaoTestTaskCreateDialog from '@/components/business/development/ZentaoTestTaskCreateDialog.vue'
+import ZentaoTransferTestDialog from '@/components/business/development/ZentaoTransferTestDialog.vue'
 import ZentaoTestResultDialog from '@/components/business/development/ZentaoTestResultDialog.vue'
-import EmbeddedBrowserDialog from '@/components/business/websites/EmbeddedBrowserDialog.vue'
+import ZentaoPlanModeDialog from '@/components/business/development/ZentaoPlanModeDialog.vue'
+import ZentaoPlanHistoryDialog from '@/components/business/development/ZentaoPlanHistoryDialog.vue'
+import ZentaoPlanStatusPanel from '@/components/business/development/ZentaoPlanStatusPanel.vue'
 import UiActionMenu from '@/components/ui/UiActionMenu.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiCheckbox from '@/components/ui/UiCheckbox.vue'
@@ -50,30 +66,69 @@ import UiFormField from '@/components/ui/UiFormField.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiPagination from '@/components/ui/UiPagination.vue'
 import UiSearchInput from '@/components/ui/UiSearchInput.vue'
+import UiSelect from '@/components/ui/UiSelect.vue'
+import UiTextarea from '@/components/ui/UiTextarea.vue'
 import ZentaoMark from '@/components/ui/ZentaoMark.vue'
+import { uploadCodexAttachment } from '@/api/codex'
 import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useCodexStore } from '@/stores/useCodexStore'
+import { useDeploymentStore } from '@/stores/useDeploymentStore'
+import { useGitRepositoryStore } from '@/stores/useGitRepositoryStore'
+import { useTestEnvironmentStore } from '@/stores/useTestEnvironmentStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import { useZentaoPlanStore } from '@/stores/useZentaoPlanStore'
 import { useZentaoStore } from '@/stores/useZentaoStore'
 import { useZentaoTestStore } from '@/stores/useZentaoTestStore'
 import type {
   ZentaoBug,
   ZentaoBuild,
+  ZentaoBuildBugConflictResult,
+  ZentaoBuildPushResult,
   ZentaoCreatedBuild,
   ZentaoCreatedTestTask,
   ZentaoProject,
+  ZentaoNotBugResolution,
+  ZentaoStory,
 } from '@/types/zentao'
+import type { CodexTaskAttachment } from '@/types/codex'
 import type { ZentaoTestResult } from '@/types/zentaoTest'
+import {
+  loadZentaoLibraryUiState,
+  saveZentaoLibraryUiState,
+  type ZentaoLibraryBugFilter,
+  type ZentaoLibraryTab,
+} from '@/services/localZentaoLibraryUi'
 import {
   failedZentaoTestComment,
   publishZentaoTestResultComment,
 } from '@/services/zentaoTestComment'
+import { codexProjectsForWorkspace } from '@/utils/codexProjects'
 import { openWebsiteUrl } from '@/utils/openWebsite'
+import {
+  bugsForZentaoBuild,
+  buildsForZentaoBug,
+  completedBugsAvailableForZentaoBuild,
+  missingZentaoBuildBugIds,
+  zentaoBugBuildSearchText,
+} from '@/utils/zentaoBuild'
 import { activeZentaoTestSessionId } from '@/utils/zentaoTestNavigation'
+import {
+  canCompleteZentaoBugFix,
+  canMarkZentaoBugManual,
+  canMarkZentaoBugNotBug,
+  canMarkZentaoBugResolved,
+  canPublishZentaoBugSolution,
+  canStartZentaoBugFix,
+  canVerifyZentaoBug,
+  zentaoBugFixedAt,
+  zentaoBugStatusMeta,
+  zentaoBugVerifiedAt,
+} from '@/utils/zentaoBugWorkflow'
+import { canDevelopZentaoAutomationCase } from '@/utils/zentaoAutomationCase'
 
-type BugFilter = 'active' | 'resolved' | 'all'
-type ZentaoTab = 'bugs' | 'builds' | 'projects'
+type BugFilter = ZentaoLibraryBugFilter
+type ZentaoTab = ZentaoLibraryTab
 type BugQuickAction =
   | 'codex'
   | 'test'
@@ -81,6 +136,8 @@ type BugQuickAction =
   | 'detail'
   | 'resolve'
   | 'update'
+  | 'not-bug'
+  | 'manual'
   | 'zentao'
 
 interface BugMenuItem {
@@ -92,11 +149,29 @@ interface BugMenuItem {
   dividerBefore?: boolean
 }
 
+interface ManualReviewAttachment {
+  localId: string
+  id: string
+  name: string
+  contentType: string
+  size: number
+  kind: CodexTaskAttachment['kind']
+  previewUrl: string
+  uploading: boolean
+  error: string
+}
+
+const MANUAL_REVIEW_MAX_ATTACHMENTS = 8
+const MANUAL_REVIEW_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
 const props = defineProps<{
   openBugRequest?: {
     bugId: number
     remoteId: string
     nonce: number
+    searchText?: string
+    filter?: BugFilter
+    openDetails?: boolean
   } | null
 }>()
 
@@ -104,7 +179,15 @@ const emit = defineEmits<{
   notify: [message: string]
   solveBug: [bug: ZentaoBug]
   solveBugs: [bugs: ZentaoBug[], plan: string]
+  continueManualBug: [
+    payload: {
+      bug: ZentaoBug
+      opinion: string
+      attachments: CodexTaskAttachment[]
+    },
+  ]
   testBug: [bug: ZentaoBug]
+  developAutomationCase: [bug: ZentaoBug]
   repairFailedTest: [
     payload: {
       bug: ZentaoBug
@@ -113,16 +196,23 @@ const emit = defineEmits<{
   ]
   openBugHandled: [nonce: number]
   openCodex: [sessionId: string]
+  openEmbeddedBrowser: [payload: { url: string; title: string }]
+  restartPlan: []
 }>()
 
 const auth = useAuthStore()
 const codex = useCodexStore()
+const deployments = useDeploymentStore()
+const gitRepositories = useGitRepositoryStore()
+const testEnvironments = useTestEnvironmentStore()
+const zentaoPlan = useZentaoPlanStore()
 const workspaces = useWorkspaceStore()
 const zentao = useZentaoStore()
 const zentaoTests = useZentaoTestStore()
 const searchQuery = ref('')
+const storySearchQuery = ref('')
 const buildSearchQuery = ref('')
-const bugFilter = ref<BugFilter>('active')
+const bugFilter = ref<BugFilter>('processing')
 const activeTab = ref<ZentaoTab>('bugs')
 const configurationOpen = ref(false)
 const savingConnection = ref(false)
@@ -137,6 +227,10 @@ const bugPendingDelete = ref<ZentaoBug | null>(null)
 const deletingBug = ref(false)
 const deleteError = ref('')
 const detailBug = ref<ZentaoBug | null>(null)
+const bugImagePreview = ref<{
+  src: string
+  alt: string
+} | null>(null)
 const bugPendingPush = ref<ZentaoBug | null>(null)
 const bugPendingConfirm = ref<ZentaoBug | null>(null)
 const bugStepsContent = ref<HTMLElement | null>(null)
@@ -147,20 +241,44 @@ const confirmError = ref('')
 const detailError = ref('')
 const localSolution = ref('')
 const localReason = ref('')
+const manualOpinion = ref('')
+const manualReviewAttachments = ref<ManualReviewAttachment[]>([])
+const manualReviewAttachmentInput =
+  ref<HTMLInputElement | null>(null)
+const continuingManualBug = ref(false)
 const selectionMode = ref(false)
 const selectedBugIds = ref<number[]>([])
 const batchPlanOpen = ref(false)
 const testResultBug = ref<ZentaoBug | null>(null)
 const testResultTarget = ref<ZentaoTestResult | null>(null)
 const publishingTestNoteBugId = ref<number | null>(null)
-const zentaoBrowser = ref<{
-  url: string
-  title: string
-} | null>(null)
+const notBugDialogOpen = ref(false)
+const notBugTarget = ref<ZentaoBug | null>(null)
+const notBugResolution = ref<ZentaoNotBugResolution>('bydesign')
+const notBugReason = ref('')
+const notBugError = ref('')
+const submittingNotBug = ref(false)
+const markingManualBugId = ref<number | null>(null)
+const bugPendingMarkResolved = ref<ZentaoBug | null>(null)
+const markResolvedConfirmed = ref(false)
+const markingResolved = ref(false)
+const markResolvedError = ref('')
+const planModeDialogOpen = ref(false)
+const planHistoryOpen = ref(false)
 const buildCreateOpen = ref(false)
 const testTaskBuild = ref<ZentaoBuild | null>(null)
+const transferTestBuild = ref<ZentaoBuild | null>(null)
+const transferVerificationBuild = ref<ZentaoBuild | null>(null)
+const managedBuild = ref<ZentaoBuild | null>(null)
+const bugLinkBuild = ref<ZentaoBuild | null>(null)
+const bugBuildEditor = ref<ZentaoBug | null>(null)
+const managedBuildBugList = ref<ZentaoBug[]>([])
+const managedBuildBugsLoading = ref(false)
+const managedBuildConflictResolvingKey = ref('')
+const managedBuildBugsError = ref('')
 const autoSyncedScopes = new Set<string>()
 const handledExternalBugRequest = ref(0)
+const libraryUiStateReady = ref(false)
 let autoSyncTimer: number | null = null
 const connectionForm = reactive({
   baseUrl: '',
@@ -172,6 +290,21 @@ const connectionForm = reactive({
 const scopeKey = computed(
   () => `${auth.email}\n${workspaces.activeWorkspaceId}`,
 )
+const bugFilterOptions = [
+  { value: 'processing', label: '待处理' },
+  { value: 'verification', label: '待验证' },
+  { value: 'blocked', label: '验证受阻' },
+  { value: 'completed', label: '已完成' },
+  { value: 'all', label: '全部' },
+] as const
+const notBugResolutionOptions = [
+  { value: 'bydesign', label: '设计如此' },
+  { value: 'notrepro', label: '无法重现' },
+  { value: 'duplicate', label: '重复问题' },
+  { value: 'external', label: '外部原因' },
+  { value: 'willnotfix', label: '不予处理' },
+  { value: 'tostory', label: '转为需求' },
+] as const
 const selectedProjectNames = computed(() => {
   const names = new Map(
     availableProjects.value.map((project) => [project.id, project.name]),
@@ -211,26 +344,55 @@ const renderedBugSteps = computed(() =>
     detailBug.value?.id,
   ),
 )
+const planProjects = computed(() =>
+  codexProjectsForWorkspace(
+    codex.sessions,
+    workspaces.activeWorkspaceId,
+  ),
+)
+const planDeployments = computed(() =>
+  deployments.deployments.filter(
+    (deployment) =>
+      deployment.workspaceId === workspaces.activeWorkspaceId,
+  ),
+)
+const planBuildName = computed(() => {
+  if (zentaoPlan.config.buildName) {
+    return zentaoPlan.config.buildName
+  }
+  const buildId = zentaoPlan.config.buildId
+  if (!buildId) return ''
+  return (
+    zentao.builds.find((build) => build.id === buildId)?.name ??
+    ''
+  )
+})
 
 const filteredBugs = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase('zh-CN')
-  return zentao.bugs.filter((bug) => {
-    if (bugFilter.value === 'active' && (!bug.active || bug.localStatus === 'resolved')) {
-      return false
-    }
-    if (bugFilter.value === 'resolved' && bug.localStatus !== 'resolved') {
-      return false
-    }
+  return (zentao.bugs ?? []).filter((bug) => {
+    const meta = zentaoBugStatusMeta(bug)
+    if (
+      bugFilter.value !== 'all' &&
+      meta.filter !== bugFilter.value
+    ) return false
     if (!query) return true
-    return `${bug.remoteId} ${bug.title} ${bug.projectName} ${bug.productName} ${bug.openedBy} ${bug.assignedTo} ${bug.confirmed ? '已确认' : '未确认'}`
+    const buildSearchText = zentaoBugBuildSearchText(
+      bug,
+      zentao.builds,
+    )
+    const fixedAt = formatBugTimestamp(zentaoBugFixedAt(bug))
+    const verifiedAt = formatBugTimestamp(zentaoBugVerifiedAt(bug))
+    return `${bug.remoteId} ${bug.title} ${bug.projectName} ${bug.productName} ${bug.openedBy} ${bug.assignedTo} ${bug.resolvedBy} ${bug.confirmed ? '已确认' : '未确认'} ${meta.label} ${buildSearchText} ${fixedAt} ${verifiedAt}`
       .toLocaleLowerCase('zh-CN')
       .includes(query)
   })
 })
 const filteredBuilds = computed(() => {
   const query = buildSearchQuery.value.trim().toLocaleLowerCase('zh-CN')
-  if (!query) return zentao.builds
-  return zentao.builds.filter((build) =>
+  const builds = zentao.builds ?? []
+  if (!query) return builds
+  return builds.filter((build) =>
     [
       build.name,
       build.projectName,
@@ -239,21 +401,71 @@ const filteredBuilds = computed(() => {
       build.status,
       build.scmRevision,
       build.description,
+      ...(build.bugIds ?? []),
     ]
       .join(' ')
       .toLocaleLowerCase('zh-CN')
       .includes(query),
   )
 })
+const filteredStories = computed(() => {
+  const query = storySearchQuery.value
+    .trim()
+    .toLocaleLowerCase('zh-CN')
+  const stories = zentao.stories ?? []
+  if (!query) return stories
+  return stories.filter((story) =>
+    [
+      story.remoteId,
+      story.title,
+      story.projectName,
+      story.productName,
+      story.status,
+      story.stage,
+      story.priority,
+      story.category,
+      story.type,
+      story.openedBy,
+      story.assignedTo,
+    ]
+      .join(' ')
+      .toLocaleLowerCase('zh-CN')
+      .includes(query),
+  )
+})
+const managedBuildBugs = computed(() => managedBuildBugList.value)
+const managedBuildConflicts = computed(() =>
+  managedBuildBugList.value.flatMap((bug) => {
+    const builds = buildsForZentaoBug(bug, zentao.builds)
+    return builds.length > 1 ? [{ bug, builds }] : []
+  }),
+)
+const completedBuildBugCandidates = computed(() =>
+  bugLinkBuild.value
+    ? completedBugsAvailableForZentaoBuild(
+        bugLinkBuild.value,
+        zentao.bugs,
+        zentao.builds,
+      )
+    : [],
+)
+const managedBuildMissingBugIds = computed(() =>
+  managedBuild.value
+    ? missingZentaoBuildBugIds(
+        managedBuild.value,
+        managedBuildBugList.value,
+      )
+    : [],
+)
 const codexSelectableBugs = computed(() =>
-  zentao.bugs.filter(canSendBugToCodex),
+  (zentao.bugs ?? []).filter(canSendBugToCodex),
 )
 const filteredSelectableBugs = computed(() =>
   filteredBugs.value.filter(canSendBugToCodex),
 )
 const selectedBugs = computed(() => {
   const selectedIds = new Set(selectedBugIds.value)
-  return zentao.bugs.filter(
+  return (zentao.bugs ?? []).filter(
     (bug) =>
       selectedIds.has(bug.id) &&
       canSendBugToCodex(bug),
@@ -268,6 +480,7 @@ const allFilteredBugsSelected = computed(
 )
 const {
   currentPage,
+  pageSize: bugPageSize,
   pageItems: pagedBugs,
   setPage,
 } = usePagination(
@@ -282,19 +495,96 @@ const {
   filteredBuilds,
   () => `${buildSearchQuery.value}\n${scopeKey.value}`,
 )
+const {
+  currentPage: storyPage,
+  pageItems: pagedStories,
+  setPage: setStoryPage,
+} = usePagination(
+  filteredStories,
+  () => `${storySearchQuery.value}\n${scopeKey.value}`,
+)
+const detailBugIndex = computed(() =>
+  detailBug.value
+    ? filteredBugs.value.findIndex(
+        (bug) => bug.id === detailBug.value?.id,
+      )
+    : -1,
+)
+const detailBugPositionLabel = computed(() => {
+  if (!detailBug.value || detailBugIndex.value < 0) {
+    return `当前 Bug · 共 ${filteredBugs.value.length} 单`
+  }
+  return `第 ${detailBugIndex.value + 1} / ${filteredBugs.value.length} 单`
+})
+
+function restoreLibraryUiState() {
+  const state = loadZentaoLibraryUiState(
+    auth.email,
+    workspaces.activeWorkspaceId,
+  )
+  activeTab.value = state.activeTab
+  bugFilter.value = state.bugFilter
+  searchQuery.value = state.searchQuery
+  storySearchQuery.value = state.storySearchQuery
+  buildSearchQuery.value = state.buildSearchQuery
+  return state
+}
+
+function persistLibraryUiState() {
+  if (!libraryUiStateReady.value) return
+  saveZentaoLibraryUiState(
+    auth.email,
+    workspaces.activeWorkspaceId,
+    {
+      activeTab: activeTab.value,
+      bugFilter: bugFilter.value,
+      searchQuery: searchQuery.value,
+      storySearchQuery: storySearchQuery.value,
+      buildSearchQuery: buildSearchQuery.value,
+      bugPage: currentPage.value,
+      storyPage: storyPage.value,
+      buildPage: buildPage.value,
+    },
+  )
+}
 
 watch(
   scopeKey,
   async () => {
+    libraryUiStateReady.value = false
+    const restoredState = restoreLibraryUiState()
+    await nextTick()
+    currentPage.value = restoredState.bugPage
+    storyPage.value = restoredState.storyPage
+    buildPage.value = restoredState.buildPage
     selectionMode.value = false
     selectedBugIds.value = []
     batchPlanOpen.value = false
+    libraryUiStateReady.value = true
+    gitRepositories.load(auth.email)
+    void testEnvironments.load(workspaces.activeWorkspaceId)
+    zentaoPlan.load(auth.email, workspaces.activeWorkspaceId)
     zentaoTests.load(auth.email)
     testResultBug.value = null
     testResultTarget.value = null
     await loadBugs()
   },
   { immediate: true },
+)
+
+watch(
+  [
+    activeTab,
+    bugFilter,
+    searchQuery,
+    storySearchQuery,
+    buildSearchQuery,
+    currentPage,
+    storyPage,
+    buildPage,
+  ],
+  persistLibraryUiState,
+  { flush: 'post' },
 )
 
 watch(
@@ -313,7 +603,15 @@ watch(
     if (!bug) return
     handledExternalBugRequest.value = request.nonce
     activeTab.value = 'bugs'
-    openBugDetails(bug)
+    if (request.searchText !== undefined) {
+      searchQuery.value = request.searchText
+    }
+    if (request.filter) {
+      bugFilter.value = request.filter
+    }
+    if (request.openDetails !== false) {
+      openBugDetails(bug)
+    }
     emit('openBugHandled', request.nonce)
   },
   { immediate: true },
@@ -340,6 +638,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (autoSyncTimer) window.clearInterval(autoSyncTimer)
+  persistLibraryUiState()
 })
 
 watch(
@@ -384,6 +683,51 @@ function openConfiguration() {
   ) {
     void loadProjects()
   }
+}
+
+function enableZentaoPlan(config: typeof zentaoPlan.config) {
+  if (zentaoPlan.config.enabled) {
+    zentaoPlan.saveConfig(config)
+  } else {
+    zentaoPlan.enable(config)
+  }
+  planModeDialogOpen.value = false
+  const deploymentLabel =
+    config.deploymentIds.length > 0
+      ? `${config.deploymentIds.length} 个部署任务`
+      : '部署由 Codex 自动处理'
+  emit(
+    'notify',
+    `计划模式已开启，${config.projectIds.length} 个 Codex 项目、${deploymentLabel}，目标构建：${planBuildName.value || '不关联'}`,
+  )
+}
+
+function pauseZentaoPlan() {
+  if (!zentaoPlan.run) {
+    zentaoPlan.disable('用户暂停了计划模式')
+    emit('notify', '计划模式已暂停')
+    return
+  }
+  zentaoPlan.pause('用户暂停了计划模式', 'warning')
+  emit('notify', '计划模式已暂停，当前 Codex 任务不会被强制中断')
+}
+
+function restartZentaoPlan() {
+  emit('restartPlan')
+}
+
+function stopZentaoPlan() {
+  zentaoPlan.disable('用户关闭了计划模式')
+  emit('notify', '计划模式已关闭，不再创建新的自动任务')
+}
+
+function openPlanRecordSession(sessionId: string) {
+  if (!codex.sessions.some((session) => session.id === sessionId)) {
+    emit('notify', '对应的 Codex 会话已不存在')
+    return
+  }
+  planHistoryOpen.value = false
+  emit('openCodex', sessionId)
 }
 
 function closeConfiguration() {
@@ -515,7 +859,7 @@ async function syncBugs(showNotification: boolean) {
     if (showNotification) {
       emit(
         'notify',
-        `已同步 ${result.projects} 个项目、${result.bugs} 个 Bug、${result.builds} 个构建`,
+        `已同步 ${result.projects} 个项目、${result.bugs} 个 Bug、${result.stories} 个需求、${result.builds} 个构建`,
       )
     }
   } catch (error) {
@@ -587,6 +931,203 @@ function closeTestTaskDialog() {
   testTaskBuild.value = null
 }
 
+function openTransferTestDialog(build: ZentaoBuild) {
+  transferTestBuild.value = build
+}
+
+function closeTransferTestDialog() {
+  transferTestBuild.value = null
+}
+
+function transferTestStarted() {
+  transferTestBuild.value = null
+  emit('notify', '转测任务已启动')
+}
+
+function openTransferVerificationDialog(build: ZentaoBuild) {
+  transferVerificationBuild.value = build
+}
+
+function closeTransferVerificationDialog() {
+  transferVerificationBuild.value = null
+}
+
+async function loadManagedBuildBugs(buildId: number) {
+  managedBuildBugsLoading.value = true
+  managedBuildBugsError.value = ''
+  try {
+    managedBuildBugList.value = await zentao.buildBugs(buildId)
+  } catch (error) {
+    const build = managedBuild.value
+    managedBuildBugList.value = build
+      ? bugsForZentaoBuild(build, zentao.bugs)
+      : []
+    managedBuildBugsError.value =
+      error instanceof Error
+        ? error.message
+        : '无法读取构建关联 Bug'
+  } finally {
+    managedBuildBugsLoading.value = false
+  }
+}
+
+async function keepManagedBuildBug(
+  targetBuild: ZentaoBuild,
+  bug: ZentaoBug,
+) {
+  const key = `${targetBuild.id}:${bug.id}`
+  if (managedBuildConflictResolvingKey.value) return
+  managedBuildConflictResolvingKey.value = key
+  try {
+    const result = await zentao.keepBuildBug(
+      targetBuild.id,
+      bug.id,
+    )
+    emit(
+      'notify',
+      result.removedBuildNames.length > 0
+        ? `Bug #${bug.remoteId} 已保留在「${result.buildName}」，并从 ${result.removedBuildNames.join('、')} 移除`
+        : `Bug #${bug.remoteId} 已保留在「${result.buildName}」`,
+    )
+    if (managedBuild.value) {
+      await loadManagedBuildBugs(managedBuild.value.id)
+    }
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error
+        ? error.message
+        : '清理构建关联冲突失败',
+    )
+  } finally {
+    managedBuildConflictResolvingKey.value = ''
+  }
+}
+
+async function keepAllManagedBuildConflicts() {
+  const build = managedBuild.value
+  if (!build || managedBuildConflictResolvingKey.value) return
+  const conflicts = managedBuildConflicts.value.filter(
+    (conflict) =>
+      conflict.builds.some((item) => item.id === build.id),
+  )
+  if (conflicts.length === 0) return
+  managedBuildConflictResolvingKey.value = 'batch'
+  let resolved = 0
+  try {
+    for (const conflict of conflicts) {
+      await zentao.keepBuildBug(build.id, conflict.bug.id)
+      resolved += 1
+    }
+    emit(
+      'notify',
+      `已保留「${build.name}」，并清理 ${resolved} 个 Bug 的其他构建关联`,
+    )
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error
+        ? `已清理 ${resolved} 个，后续失败：${error.message}`
+        : `已清理 ${resolved} 个构建冲突，后续处理失败`,
+    )
+  } finally {
+    await loadManagedBuildBugs(build.id)
+    managedBuildConflictResolvingKey.value = ''
+  }
+}
+
+function openManagedBuild(build: ZentaoBuild) {
+  managedBuild.value = build
+  void loadManagedBuildBugs(build.id)
+}
+
+function closeManagedBuild() {
+  managedBuild.value = null
+  bugLinkBuild.value = null
+  managedBuildBugList.value = []
+  managedBuildBugsLoading.value = false
+  managedBuildConflictResolvingKey.value = ''
+  managedBuildBugsError.value = ''
+}
+
+function openBuildBugLink() {
+  if (!managedBuild.value) return
+  bugLinkBuild.value = managedBuild.value
+}
+
+function closeBuildBugLink() {
+  bugLinkBuild.value = null
+}
+
+function openBugBuildEditor(bug: ZentaoBug) {
+  bugBuildEditor.value = bug
+}
+
+function closeBugBuildEditor() {
+  bugBuildEditor.value = null
+}
+
+async function handleBugBuildUpdated(
+  result: ZentaoBuildBugConflictResult,
+) {
+  bugBuildEditor.value = null
+  emit('notify', result.message)
+  if (managedBuild.value) {
+    await loadManagedBuildBugs(managedBuild.value.id)
+  }
+}
+
+async function handleBuildBugsLinked(
+  result: ZentaoBuildPushResult,
+) {
+  const buildId = bugLinkBuild.value?.id ?? managedBuild.value?.id
+  bugLinkBuild.value = null
+  if (!buildId) return
+  emit(
+    'notify',
+    `已关联 ${result.remoteBugIds.length} 个 Bug 到构建，并标记禅道已解决、指派创建者`,
+  )
+  managedBuild.value =
+    zentao.builds.find((build) => build.id === buildId) ??
+    managedBuild.value
+  await loadManagedBuildBugs(buildId)
+}
+
+function managedBuildBugActionLabel(bug: ZentaoBug) {
+  const action = primaryBugAction(bug)
+  if (action === 'codex') return '交给 Codex'
+  if (action === 'test') {
+    return testInProgress(bug.id) ? '测试中' : 'Codex 测试'
+  }
+  if (action === 'test-result') return '查看结果'
+  return '查看详情'
+}
+
+function handleManagedBuildBugPrimary(bug: ZentaoBug) {
+  managedBuild.value = null
+  handlePrimaryBugAction(bug)
+}
+
+function handleManagedBuildBugMenu(
+  bug: ZentaoBug,
+  actionId: string,
+) {
+  if (actionId !== 'change-build') {
+    managedBuild.value = null
+  }
+  handleBugMenuAction(bug, actionId)
+}
+
+async function syncManagedBuild() {
+  const buildId = managedBuild.value?.id
+  if (!buildId) return
+  await syncBugs(true)
+  managedBuild.value =
+    zentao.builds.find((build) => build.id === buildId) ??
+    managedBuild.value
+  await loadManagedBuildBugs(buildId)
+}
+
 function handleTestTaskCreated(created: ZentaoCreatedTestTask) {
   const name = created.name || `测试单 #${created.remoteId}`
   testTaskBuild.value = null
@@ -594,24 +1135,62 @@ function handleTestTaskCreated(created: ZentaoCreatedTestTask) {
 }
 
 function bugStatusLabel(bug: ZentaoBug) {
-  if (bug.pushedAt) return '已回写禅道'
-  if (bug.localResolved) return '平台已解决'
-  if (bug.localStatus === 'resolved') return '禅道已解决'
+  return zentaoBugStatusMeta(bug).label
+}
+
+function bugStatusClass(bug: ZentaoBug) {
+  return `zentao-bug-status--${zentaoBugStatusMeta(bug).tone}`
+}
+
+function linkedBuildsForBug(bug: ZentaoBug) {
+  return buildsForZentaoBug(bug, zentao.builds)
+}
+
+function linkedBuildLabel(bug: ZentaoBug) {
+  const builds = linkedBuildsForBug(bug)
+  if (builds.length === 0) return '未关联构建'
+  if (builds.length === 1) return builds[0].name
+  return `构建冲突 · ${builds
+    .map((build) => build.name)
+    .join(' / ')}`
+}
+
+function linkedBuildTitle(bug: ZentaoBug) {
+  const builds = linkedBuildsForBug(bug)
+  return builds.length > 0
+    ? builds.map((build) => build.name).join('\n')
+    : '该 Bug 尚未关联任何构建'
+}
+
+function formatBugTimestamp(value: string) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+function resolutionLabel(value: string) {
   const labels: Record<string, string> = {
-    active: '激活',
-    resolved: '已解决',
-    closed: '已关闭',
+    fixed: '已修复',
+    bydesign: '设计如此',
+    notrepro: '无法重现',
+    duplicate: '重复问题',
+    external: '外部原因',
+    willnotfix: '不予处理',
+    tostory: '转为需求',
   }
-  return labels[bug.status.toLowerCase()] ?? (bug.status || '待处理')
+  return labels[value] ?? (value || '未设置')
 }
 
 function canSendBugToCodex(bug: ZentaoBug) {
-  return (
-    bug.active &&
-    !bug.localResolved &&
-    bug.localStatus !== 'resolved' &&
-    !bug.pushedAt
-  )
+  return canStartZentaoBugFix(bug)
 }
 
 function canConfirmBug(bug: ZentaoBug) {
@@ -665,29 +1244,20 @@ async function confirmBugOnZentao() {
 }
 
 function canTestBug(bug: ZentaoBug) {
-  return (
-    !bug.localDeleted &&
-    (bug.localResolved ||
-      bug.pushedAt !== null ||
-      bug.localStatus === 'resolved' ||
-      bug.status === 'resolved' ||
-      bug.status === 'closed')
-  )
+  return canVerifyZentaoBug(bug)
 }
 
 function canResolveBug(bug: ZentaoBug) {
-  return (
-    !bug.localResolved &&
-    bug.localStatus !== 'resolved' &&
-    !bug.pushedAt
-  )
+  return canCompleteZentaoBugFix(bug)
 }
 
 function canUpdateBug(bug: ZentaoBug) {
-  return bug.localResolved && !bug.pushedAt
+  return canPublishZentaoBugSolution(bug)
 }
 
 function primaryBugAction(bug: ZentaoBug): BugQuickAction {
+  if (bug.platformStatus === 'manual_required') return 'detail'
+  if (canUpdateBug(bug)) return 'update'
   if (canSendBugToCodex(bug)) return 'codex'
   if (latestTestResult(bug.id)?.status === 'passed') {
     return 'test-result'
@@ -745,7 +1315,7 @@ function bugMenuItems(bug: ZentaoBug): BugMenuItem[] {
   if (canUpdateBug(bug) && !isQuick('update')) {
     items.push({
       id: 'update',
-      label: '更新禅道',
+      label: '上传修复备注',
       icon: CloudUpload,
     })
   }
@@ -758,6 +1328,13 @@ function bugMenuItems(bug: ZentaoBug): BugMenuItem[] {
           ? '重新执行 Codex 测试'
           : 'Codex 测试',
       icon: FlaskConical,
+    })
+  }
+  if (canDevelopZentaoAutomationCase(bug)) {
+    items.push({
+      id: 'automation',
+      label: '开发自动化用例',
+      icon: Workflow,
     })
   }
   if (offerTestRepair(bug)) {
@@ -786,6 +1363,45 @@ function bugMenuItems(bug: ZentaoBug): BugMenuItem[] {
       disabled: publishingTestNoteBugId.value !== null,
     })
   }
+  const currentBuilds = linkedBuildsForBug(bug)
+  const projectBuilds = zentao.builds.filter(
+    (build) => build.projectId === bug.projectId,
+  )
+  if (currentBuilds.length > 0 && projectBuilds.length > 0) {
+    items.push({
+      id: 'change-build',
+      label:
+        currentBuilds.length > 1
+          ? '解决构建归属冲突'
+          : '修改归属构建',
+      icon: PackageCheck,
+    })
+  }
+  if (canMarkZentaoBugResolved(bug)) {
+    items.push({
+      id: 'mark-resolved',
+      label: '标记为已完成',
+      icon: CircleCheck,
+    })
+  }
+  if (canMarkZentaoBugNotBug(bug)) {
+    items.push({
+      id: 'not-bug',
+      label: '标记非 Bug',
+      icon: Ban,
+    })
+  }
+  if (canMarkZentaoBugManual(bug)) {
+    items.push({
+      id: 'manual',
+      label:
+        markingManualBugId.value === bug.id
+          ? '正在转人工…'
+          : '转待人工处理',
+      icon: UserRoundCheck,
+      disabled: markingManualBugId.value !== null,
+    })
+  }
   if (!isQuick('detail')) {
     items.push({
       id: 'detail',
@@ -806,7 +1422,7 @@ function bugMenuItems(bug: ZentaoBug): BugMenuItem[] {
 function handlePrimaryBugAction(bug: ZentaoBug) {
   const action = primaryBugAction(bug)
   if (action === 'codex') {
-    emit('solveBug', bug)
+    void sendBugToCodex(bug)
     return
   }
   if (action === 'test') {
@@ -815,6 +1431,10 @@ function handlePrimaryBugAction(bug: ZentaoBug) {
   }
   if (action === 'test-result') {
     openTestResult(bug)
+    return
+  }
+  if (action === 'update') {
+    requestPushResolutionToZentao(bug)
     return
   }
   openBugDetails(bug)
@@ -827,11 +1447,19 @@ function handleSecondaryBugAction(bug: ZentaoBug) {
     return
   }
   if (action === 'update') {
-    openBugDetails(bug)
+    requestPushResolutionToZentao(bug)
     return
   }
   if (action === 'zentao') {
     void openZentaoBug(bug)
+    return
+  }
+  if (action === 'not-bug') {
+    openNotBugDialog(bug)
+    return
+  }
+  if (action === 'manual') {
+    void markManualRequired(bug)
     return
   }
   openBugDetails(bug)
@@ -849,10 +1477,13 @@ function handleBugMenuAction(bug: ZentaoBug, id: string) {
       prepareBugResolution(bug)
       break
     case 'update':
-      openBugDetails(bug)
+      requestPushResolutionToZentao(bug)
       break
     case 'test':
       requestCodexTest(bug)
+      break
+    case 'automation':
+      emit('developAutomationCase', bug)
       break
     case 'repair':
       requestFailedTestRepair(bug)
@@ -862,6 +1493,18 @@ function handleBugMenuAction(bug: ZentaoBug, id: string) {
       break
     case 'test-comment':
       void publishTestResultComment(bug)
+      break
+    case 'change-build':
+      openBugBuildEditor(bug)
+      break
+    case 'mark-resolved':
+      requestMarkResolved(bug)
+      break
+    case 'not-bug':
+      openNotBugDialog(bug)
+      break
+    case 'manual':
+      void markManualRequired(bug)
       break
     case 'detail':
       openBugDetails(bug)
@@ -892,6 +1535,83 @@ function testResultLabel(bugId: number) {
   if (status === 'failed') return '测试未通过'
   if (status === 'blocked') return '暂无法验证'
   return ''
+}
+
+function openNotBugDialog(bug: ZentaoBug) {
+  notBugTarget.value = bug
+  notBugResolution.value = 'bydesign'
+  notBugReason.value = bug.reasonText ?? ''
+  notBugError.value = ''
+  notBugDialogOpen.value = true
+}
+
+function closeNotBugDialog() {
+  if (submittingNotBug.value) return
+  notBugDialogOpen.value = false
+  notBugTarget.value = null
+  notBugError.value = ''
+}
+
+async function submitNotBug() {
+  const bug = notBugTarget.value
+  if (!bug || submittingNotBug.value) return
+  const reason = notBugReason.value.trim()
+  if (!reason) {
+    notBugError.value = '请填写非 Bug 判断依据'
+    return
+  }
+  submittingNotBug.value = true
+  notBugError.value = ''
+  try {
+    const updated = await zentao.markBugNotBug(bug.id, {
+      resolution: notBugResolution.value,
+      reason,
+    })
+    if (detailBug.value?.id === updated.id) {
+      detailBug.value = updated
+    }
+    notBugDialogOpen.value = false
+    notBugTarget.value = null
+    emit(
+      'notify',
+      `Bug #${updated.remoteId} 已标记为非 Bug 并回写禅道`,
+    )
+  } catch (error) {
+    notBugError.value =
+      error instanceof Error
+        ? error.message
+        : '标记非 Bug 失败'
+  } finally {
+    submittingNotBug.value = false
+  }
+}
+
+async function markManualRequired(bug: ZentaoBug) {
+  if (markingManualBugId.value !== null) return
+  markingManualBugId.value = bug.id
+  try {
+    const reason =
+      detailBug.value?.id === bug.id && localReason.value.trim()
+        ? localReason.value.trim()
+        : bug.reasonText?.trim() || '需要人工判断处理方式'
+    const updated = await zentao.markBugManualRequired(
+      bug.id,
+      reason,
+    )
+    if (detailBug.value?.id === updated.id) {
+      detailBug.value = updated
+    }
+    emit('notify', `Bug #${updated.remoteId} 已转待人工处理`)
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error
+        ? error.message
+        : '转待人工处理失败',
+    )
+  } finally {
+    markingManualBugId.value = null
+  }
 }
 
 function requestCodexTest(bug: ZentaoBug) {
@@ -931,14 +1651,26 @@ async function publishTestResultComment(bug: ZentaoBug) {
       force: true,
     })
     zentaoTests.saveResult(published.result)
+    zentao.replaceBug(published.bug)
+    if (detailBug.value?.id === published.bug.id) {
+      detailBug.value = published.bug
+    }
     if (testResultBug.value?.id === bug.id) {
       testResultTarget.value = published.result
     }
     emit(
       'notify',
-      published.alreadyExists
-        ? `Bug #${bug.remoteId} 的测试说明已存在于禅道`
-        : `Bug #${bug.remoteId} 的测试说明已同步到禅道`,
+      published.bug.platformStatus === 'verified_resolved'
+        ? `Bug #${bug.remoteId} 验证通过，构建关联和禅道解决状态已完成`
+        : published.bug.platformStatus === 'verified_completed'
+          ? `Bug #${bug.remoteId} 验证通过并标记为已完成；关联构建后才会更新禅道`
+          : published.screenshotsUploaded
+        ? published.alreadyExists
+          ? `Bug #${bug.remoteId} 的测试截图已补充到禅道`
+          : `Bug #${bug.remoteId} 的测试说明和截图已同步`
+        : published.alreadyExists
+          ? `Bug #${bug.remoteId} 的测试说明和截图已存在于禅道`
+          : `Bug #${bug.remoteId} 的测试说明已同步，等待标记平台完成`,
     )
   } catch (error) {
     const failed = failedZentaoTestComment(result, error)
@@ -962,9 +1694,58 @@ function publishOpenTestResultComment() {
   void publishTestResultComment(testResultBug.value)
 }
 
+function requestResolveFromTestResult() {
+  const bug = testResultBug.value
+  if (!bug) return
+  closeTestResult()
+  requestMarkResolved(bug)
+}
+
+function requestMarkResolved(bug: ZentaoBug) {
+  if (!canMarkZentaoBugResolved(bug) || markingResolved.value) return
+  bugPendingMarkResolved.value = bug
+  markResolvedConfirmed.value = false
+  markResolvedError.value = ''
+}
+
+function closeMarkResolvedDialog() {
+  if (markingResolved.value) return
+  bugPendingMarkResolved.value = null
+  markResolvedConfirmed.value = false
+  markResolvedError.value = ''
+}
+
+async function confirmMarkResolved() {
+  const bug = bugPendingMarkResolved.value
+  if (!bug || !markResolvedConfirmed.value || markingResolved.value) {
+    return
+  }
+  markingResolved.value = true
+  markResolvedError.value = ''
+  try {
+    const updated = await zentao.markBugResolved(bug.id)
+    if (detailBug.value?.id === updated.id) {
+      detailBug.value = updated
+    }
+    bugPendingMarkResolved.value = null
+    markResolvedConfirmed.value = false
+    emit(
+      'notify',
+      `Bug #${updated.remoteId} 已在平台标记为已完成，禅道状态尚未修改`,
+    )
+  } catch (error) {
+    markResolvedError.value =
+      error instanceof Error
+        ? error.message
+        : '标记已完成失败'
+  } finally {
+    markingResolved.value = false
+  }
+}
+
 function offerTestRepair(bug: ZentaoBug) {
   const result = latestTestResult(bug.id)
-  return Boolean(result && result.status !== 'passed')
+  return result?.status === 'failed'
 }
 
 function requestFailedTestRepair(bug: ZentaoBug) {
@@ -986,6 +1767,43 @@ function projectStatusLabel(status: string) {
     closed: '已关闭',
   }
   return labels[status] ?? status
+}
+
+function storyStatusLabel(story: ZentaoStory) {
+  const labels: Record<string, string> = {
+    draft: '草稿',
+    reviewing: '评审中',
+    active: '激活',
+    changed: '已变更',
+    closed: '已关闭',
+  }
+  return (
+    labels[story.status.toLowerCase()] ||
+    story.status ||
+    '未知状态'
+  )
+}
+
+function storyTypeLabel(value: string) {
+  const labels: Record<string, string> = {
+    story: '用户故事',
+    feature: '功能',
+    requirement: '需求',
+  }
+  return labels[value.toLowerCase()] || value || '需求'
+}
+
+function storyCategoryLabel(value: string) {
+  const labels: Record<string, string> = {
+    feature: '功能',
+    interface: '接口',
+    performance: '性能',
+    safe: '安全',
+    experience: '体验',
+    improve: '改进',
+    other: '其他',
+  }
+  return labels[value.toLowerCase()] || value
 }
 
 function zentaoMediaSource(value: string) {
@@ -1088,8 +1906,18 @@ function enhanceBugStepMedia() {
       if (image.dataset.fallbackBound) return
       image.dataset.fallbackBound = 'true'
       image.title = '点击查看图片'
-      image.addEventListener('click', () => {
-        window.open(image.src, '_blank', 'noopener,noreferrer')
+      image.setAttribute('role', 'button')
+      image.setAttribute('tabindex', '0')
+      image.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        openBugImagePreview(image)
+      })
+      image.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        event.stopPropagation()
+        openBugImagePreview(image)
       })
       const showFallback = () => {
         if (!image.isConnected) return
@@ -1121,11 +1949,21 @@ function requestDeleteBug(bug: ZentaoBug) {
 }
 
 function openBugDetails(bug: ZentaoBug) {
+  clearManualReviewAttachments()
   detailBug.value = bug
   localSolution.value = bug.solutionText ?? ''
   localReason.value = bug.reasonText ?? ''
+  manualOpinion.value = ''
   detailError.value = ''
   void nextTick(enhanceBugStepMedia)
+}
+
+function openAdjacentBug(offset: number) {
+  const nextIndex = detailBugIndex.value + offset
+  const next = filteredBugs.value[nextIndex]
+  if (!next) return
+  openBugDetails(next)
+  setPage(Math.floor(nextIndex / bugPageSize) + 1)
 }
 
 function zentaoBugDetailUrl(bug: ZentaoBug) {
@@ -1155,12 +1993,47 @@ async function openZentaoBug(bug: ZentaoBug) {
   }
 }
 
+function openBugImagePreview(image: HTMLImageElement) {
+  const src = image.currentSrc || image.src
+  if (!src) return
+  bugImagePreview.value = {
+    src,
+    alt: image.alt || 'Bug 图片附件',
+  }
+}
+
+function zentaoStoryDetailUrl(story: ZentaoStory) {
+  const baseUrl = zentao.connection.baseUrl.trim()
+  if (!baseUrl) {
+    throw new Error('请先在禅道配置中填写访问地址')
+  }
+  const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+  return new URL(
+    `story-view-${encodeURIComponent(story.remoteId)}.html`,
+    base,
+  ).toString()
+}
+
+async function openZentaoStory(story: ZentaoStory) {
+  try {
+    await openZentaoBrowserUrl({
+      url: zentaoStoryDetailUrl(story),
+      title: `禅道需求 #${story.remoteId}`,
+    })
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '无法打开禅道需求',
+    )
+  }
+}
+
 async function openZentaoBrowserUrl(payload: {
   url: string
   title: string
 }) {
   if (window.workCoveDesktop?.openEmbeddedBrowser) {
-    zentaoBrowser.value = payload
+    emit('openEmbeddedBrowser', payload)
     return
   }
   const error = await openWebsiteUrl(payload.url)
@@ -1176,10 +2049,217 @@ function prepareBugResolution(bug: ZentaoBug) {
   })
 }
 
-function sendBugToCodex(bug: ZentaoBug) {
+async function sendBugToCodex(bug: ZentaoBug) {
   if (resolvingLocally.value || pushingToZentao.value) return
-  detailBug.value = null
-  emit('solveBug', bug)
+  try {
+    await zentao.markBugFixing(bug.id)
+    detailBug.value = null
+    emit('solveBug', bug)
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : '无法进入修复中状态'
+    if (detailBug.value) detailError.value = message
+    else emit('notify', message)
+  }
+}
+
+function revokeManualReviewPreview(
+  attachment: ManualReviewAttachment,
+) {
+  if (attachment.previewUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(attachment.previewUrl)
+  }
+}
+
+function clearManualReviewAttachments() {
+  for (const attachment of manualReviewAttachments.value) {
+    revokeManualReviewPreview(attachment)
+  }
+  manualReviewAttachments.value = []
+}
+
+function removeManualReviewAttachment(localId: string) {
+  const attachment = manualReviewAttachments.value.find(
+    (item) => item.localId === localId,
+  )
+  if (attachment) revokeManualReviewPreview(attachment)
+  manualReviewAttachments.value =
+    manualReviewAttachments.value.filter(
+      (item) => item.localId !== localId,
+    )
+}
+
+function previewManualReviewAttachment(
+  attachment: ManualReviewAttachment,
+) {
+  if (!attachment.previewUrl) return
+  bugImagePreview.value = {
+    src: attachment.previewUrl,
+    alt: attachment.name,
+  }
+}
+
+async function addManualReviewAttachments(files: File[]) {
+  const imageFiles = files.filter((file) =>
+    file.type.startsWith('image/'),
+  )
+  if (imageFiles.length === 0) {
+    emit('notify', '请粘贴图片文件')
+    return
+  }
+  const slots =
+    MANUAL_REVIEW_MAX_ATTACHMENTS -
+    manualReviewAttachments.value.length
+  if (slots <= 0) {
+    emit(
+      'notify',
+      `人工复核最多添加 ${MANUAL_REVIEW_MAX_ATTACHMENTS} 张图片`,
+    )
+    return
+  }
+  const accepted = imageFiles.slice(0, slots)
+  if (imageFiles.length > slots) {
+    emit(
+      'notify',
+      `人工复核最多添加 ${MANUAL_REVIEW_MAX_ATTACHMENTS} 张图片`,
+    )
+  }
+  const workspaceId = workspaces.activeWorkspaceId
+  for (const file of accepted) {
+    if (!workspaceId) {
+      emit('notify', '工作空间尚未初始化，无法上传图片')
+      return
+    }
+    if (file.size <= 0) {
+      emit('notify', `「${file.name || '图片'}」是空文件`)
+      continue
+    }
+    if (file.size > MANUAL_REVIEW_MAX_ATTACHMENT_BYTES) {
+      emit('notify', `「${file.name || '图片'}」超过 20MB`)
+      continue
+    }
+    const pending: ManualReviewAttachment = {
+      localId: window.crypto.randomUUID(),
+      id: '',
+      name: file.name || '粘贴的图片.png',
+      contentType: file.type,
+      size: file.size,
+      kind: 'image',
+      previewUrl: URL.createObjectURL(file),
+      uploading: true,
+      error: '',
+    }
+    manualReviewAttachments.value = [
+      ...manualReviewAttachments.value,
+      pending,
+    ]
+    try {
+      const uploaded = await uploadCodexAttachment(
+        file,
+        workspaceId,
+      )
+      manualReviewAttachments.value =
+        manualReviewAttachments.value.map((attachment) =>
+          attachment.localId === pending.localId
+            ? {
+                ...attachment,
+                ...uploaded,
+                uploading: false,
+              }
+            : attachment,
+        )
+    } catch (error) {
+      manualReviewAttachments.value =
+        manualReviewAttachments.value.map((attachment) =>
+          attachment.localId === pending.localId
+            ? {
+                ...attachment,
+                uploading: false,
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : '图片上传失败',
+              }
+            : attachment,
+        )
+      emit(
+        'notify',
+        `「${pending.name}」上传失败：${
+          error instanceof Error ? error.message : '请重试'
+        }`,
+      )
+    }
+  }
+}
+
+function handleManualReviewAttachmentInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  void addManualReviewAttachments(files)
+}
+
+function handleManualReviewPaste(event: ClipboardEvent) {
+  const clipboard = event.clipboardData
+  const files = Array.from(clipboard?.files ?? [])
+  if (files.length === 0 && clipboard) {
+    for (const item of Array.from(clipboard.items)) {
+      if (item.kind !== 'file') continue
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (files.length === 0) return
+  event.preventDefault()
+  void addManualReviewAttachments(files)
+}
+
+async function continueManualBug(bug: ZentaoBug) {
+  if (continuingManualBug.value) return
+  const opinion = manualOpinion.value.trim()
+  if (!opinion) {
+    detailError.value = '请填写人工确认意见，再继续交给 Codex 复核'
+    return
+  }
+  if (
+    manualReviewAttachments.value.some(
+      (attachment) =>
+        attachment.uploading || attachment.error,
+    )
+  ) {
+    detailError.value = '请等待图片上传完成并移除上传失败的图片'
+    return
+  }
+  const attachments: CodexTaskAttachment[] =
+    manualReviewAttachments.value.map((attachment) => ({
+      id: attachment.id,
+      name: attachment.name,
+      contentType: attachment.contentType,
+      size: attachment.size,
+      kind: attachment.kind,
+    }))
+  continuingManualBug.value = true
+  detailError.value = ''
+  try {
+    const updated = await zentao.markBugFixing(bug.id)
+    detailBug.value = null
+    manualOpinion.value = ''
+    clearManualReviewAttachments()
+    emit('continueManualBug', {
+      bug: updated,
+      opinion,
+      attachments,
+    })
+  } catch (error) {
+    detailError.value =
+      error instanceof Error
+        ? error.message
+        : '无法继续人工复核'
+  } finally {
+    continuingManualBug.value = false
+  }
 }
 
 function toggleSelectionMode() {
@@ -1241,11 +2321,25 @@ function closeBatchPlanDialog() {
   batchPlanOpen.value = false
 }
 
-function submitBatchPlan(plan: string) {
+async function submitBatchPlan(plan: string) {
   const bugs = [...selectedBugs.value]
   if (bugs.length === 0) {
     batchPlanOpen.value = false
     emit('notify', '没有可处理的 Bug，请重新选择')
+    return
+  }
+  try {
+    await Promise.all(
+      bugs.map((bug) => zentao.markBugFixing(bug.id)),
+    )
+  } catch (error) {
+    batchPlanOpen.value = false
+    emit(
+      'notify',
+      error instanceof Error
+        ? error.message
+        : '无法将所选 Bug 标记为修复中',
+    )
     return
   }
   batchPlanOpen.value = false
@@ -1255,17 +2349,28 @@ function submitBatchPlan(plan: string) {
 }
 
 function closeBugDetails() {
-  if (resolvingLocally.value || pushingToZentao.value) return
+  if (
+    resolvingLocally.value ||
+    pushingToZentao.value ||
+    continuingManualBug.value
+  ) {
+    return
+  }
   detailBug.value = null
+  bugImagePreview.value = null
   detailError.value = ''
   localSolution.value = ''
   localReason.value = ''
+  manualOpinion.value = ''
+  clearManualReviewAttachments()
 }
 
 async function resolveBugLocally(bug: ZentaoBug) {
   if (resolvingLocally.value) return
-  const solution = localSolution.value.trim()
-  const reason = localReason.value.trim()
+  const solution =
+    localSolution.value.trim() || bug.solutionText?.trim() || ''
+  const reason =
+    localReason.value.trim() || bug.reasonText?.trim() || ''
   if (!solution) {
     detailError.value = '请填写解决方案'
     return
@@ -1278,7 +2383,7 @@ async function resolveBugLocally(bug: ZentaoBug) {
   resolvingLocally.value = true
   detailError.value = ''
   try {
-    const updated = await zentao.resolveBugLocally(bug.id, {
+    const updated = await zentao.completeBugFix(bug.id, {
       solution,
       reason,
     })
@@ -1287,10 +2392,13 @@ async function resolveBugLocally(bug: ZentaoBug) {
       localSolution.value = updated.solutionText ?? solution
       localReason.value = updated.reasonText ?? reason
     }
-    emit('notify', '解决方案和定位原因已保存到本地，尚未更新禅道')
+    emit(
+      'notify',
+      'Bug 已标记为修复完成，解决方案和定位原因尚未上传禅道',
+    )
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : '无法标记为解决'
+      error instanceof Error ? error.message : '无法标记为修复完成'
     detailError.value = message
     if (!detailBug.value) emit('notify', message)
   } finally {
@@ -1300,8 +2408,10 @@ async function resolveBugLocally(bug: ZentaoBug) {
 
 async function pushResolutionToZentao(bug: ZentaoBug) {
   if (pushingToZentao.value) return
-  const solution = localSolution.value.trim()
-  const reason = localReason.value.trim()
+  const solution =
+    localSolution.value.trim() || bug.solutionText?.trim() || ''
+  const reason =
+    localReason.value.trim() || bug.reasonText?.trim() || ''
   if (!solution) {
     detailError.value = '请填写解决方案'
     return
@@ -1314,17 +2424,20 @@ async function pushResolutionToZentao(bug: ZentaoBug) {
   pushingToZentao.value = true
   detailError.value = ''
   try {
-    const updated = await zentao.resolveBug(bug.id, {
-      resolution: 'fixed',
+    let updated = await zentao.completeBugFix(bug.id, {
       solution,
       reason,
     })
+    updated = await zentao.publishBugSolution(bug.id)
     if (detailBug.value?.id === updated.id) {
       detailBug.value = updated
       localSolution.value = updated.solutionText ?? solution
       localReason.value = updated.reasonText ?? reason
     }
-    emit('notify', `Bug #${bug.remoteId} 的备注已更新到禅道`)
+    emit(
+      'notify',
+      `Bug #${bug.remoteId} 的解决方案和定位原因已上传，等待验证`,
+    )
   } catch (error) {
     const message =
       error instanceof Error ? error.message : '更新禅道备注失败'
@@ -1336,11 +2449,11 @@ async function pushResolutionToZentao(bug: ZentaoBug) {
 
 function requestPushResolutionToZentao(bug: ZentaoBug) {
   if (pushingToZentao.value) return
-  if (!localSolution.value.trim()) {
+  if (!localSolution.value.trim() && !bug.solutionText?.trim()) {
     detailError.value = '请填写解决方案'
     return
   }
-  if (!localReason.value.trim()) {
+  if (!localReason.value.trim() && !bug.reasonText?.trim()) {
     detailError.value = '请填写定位原因'
     return
   }
@@ -1404,12 +2517,44 @@ async function confirmDeleteBug() {
                 ? zentao.connection.projectIds.length > 0
                   ? `${zentao.connection.username} · ${zentao.connection.projectIds.length} 个项目 · ${formatSyncTime(zentao.connection.lastSyncedAt)}`
                   : '请选择需要同步的禅道项目'
-                : '配置地址和账号后即可同步 Bug 与构建'
+                : '配置地址和账号后即可同步 Bug、需求与构建'
             }}
           </small>
         </div>
       </div>
       <div class="zentao-toolbar__actions">
+        <UiButton
+          size="sm"
+          title="查看计划模式的历史执行记录"
+          @click="planHistoryOpen = true"
+        >
+          <History :size="13" />
+          执行记录
+          <span
+            v-if="zentaoPlan.records.length"
+            class="zentao-plan-history-count"
+          >
+            {{ zentaoPlan.records.length }}
+          </span>
+        </UiButton>
+        <UiButton
+          size="sm"
+          :variant="
+            zentaoPlan.config.enabled ? 'primary' : 'default'
+          "
+          :disabled="
+            !zentao.connection.configured ||
+            zentao.connection.projectIds.length === 0
+          "
+          @click="planModeDialogOpen = true"
+        >
+          <Workflow :size="13" />
+          {{
+            zentaoPlan.config.enabled
+              ? '计划运行中'
+              : '计划模式'
+          }}
+        </UiButton>
         <UiButton
           size="sm"
           :disabled="
@@ -1420,7 +2565,7 @@ async function confirmDeleteBug() {
           :title="
             zentao.connection.projectIds.length === 0
               ? '请先选择同步项目'
-              : '同步所选项目的 Bug 与构建'
+              : '同步所选项目的 Bug、需求与构建'
           "
           @click="syncBugs(true)"
         >
@@ -1452,6 +2597,17 @@ async function confirmDeleteBug() {
       <button
         type="button"
         role="tab"
+        :aria-selected="activeTab === 'stories'"
+        :class="{ 'zentao-tab--active': activeTab === 'stories' }"
+        @click="selectTab('stories')"
+      >
+        <FileText :size="14" />
+        需求
+        <span>{{ zentao.stories.length }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
         :aria-selected="activeTab === 'builds'"
         :class="{ 'zentao-tab--active': activeTab === 'builds' }"
         @click="selectTab('builds')"
@@ -1472,6 +2628,29 @@ async function confirmDeleteBug() {
         <span>{{ zentao.connection.projectIds.length }}</span>
       </button>
     </div>
+
+    <ZentaoPlanStatusPanel
+      v-if="zentaoPlan.config.enabled"
+      :config="zentaoPlan.config"
+      :run="zentaoPlan.run"
+      :logs="zentaoPlan.logs"
+      :history-count="zentaoPlan.records.length"
+      :build-name="planBuildName"
+      @pause="pauseZentaoPlan"
+      @restart="restartZentaoPlan"
+      @stop="stopZentaoPlan"
+      @open-history="planHistoryOpen = true"
+    />
+
+    <ZentaoPlanHistoryDialog
+      v-if="planHistoryOpen"
+      :records="zentaoPlan.records"
+      :active-run-id="zentaoPlan.run?.id"
+      @close="planHistoryOpen = false"
+      @open-codex="openPlanRecordSession"
+      @open-embedded-browser="emit('openEmbeddedBrowser', $event)"
+      @notify="emit('notify', $event)"
+    />
 
     <UiDialog
       v-if="configurationOpen"
@@ -1698,11 +2877,7 @@ async function confirmDeleteBug() {
     <div class="zentao-list-toolbar">
       <div class="zentao-filters" role="group" aria-label="Bug 状态筛选">
         <button
-          v-for="item in [
-            { value: 'active', label: '待处理' },
-            { value: 'resolved', label: '已解决' },
-            { value: 'all', label: '全部' },
-          ]"
+          v-for="item in bugFilterOptions"
           :key="item.value"
           type="button"
           :class="{ 'zentao-filter--active': bugFilter === item.value }"
@@ -1715,7 +2890,7 @@ async function confirmDeleteBug() {
         v-model="searchQuery"
         class="zentao-list-search"
         label="搜索 Bug"
-        placeholder="搜索 Bug 编号、标题或产品"
+        placeholder="搜索 Bug、产品、构建或时间"
       />
       <span class="zentao-count">{{ filteredBugs.length }} 个 Bug</span>
       <UiButton size="sm" @click="toggleSelectionMode">
@@ -1813,10 +2988,7 @@ async function confirmDeleteBug() {
             </span>
             <span
               class="zentao-bug-status"
-              :class="{
-                'zentao-bug-status--resolved':
-                  bug.localStatus === 'resolved' || bug.pushedAt,
-              }"
+              :class="bugStatusClass(bug)"
             >
               {{ bugStatusLabel(bug) }}
             </span>
@@ -1829,11 +3001,19 @@ async function confirmDeleteBug() {
               {{ bug.confirmed ? '已确认' : '未确认' }}
             </span>
             <span
-              v-if="latestTestResult(bug.id)"
-              class="zentao-test-status"
-              :class="`zentao-test-status--${latestTestResult(bug.id)?.status}`"
+              class="zentao-bug-build"
+              :class="{
+                'zentao-bug-build--linked':
+                  linkedBuildsForBug(bug).length > 0,
+                'zentao-bug-build--conflict':
+                  linkedBuildsForBug(bug).length > 1,
+                'zentao-bug-build--unlinked':
+                  linkedBuildsForBug(bug).length === 0,
+              }"
+              :title="linkedBuildTitle(bug)"
             >
-              {{ testResultLabel(bug.id) }}
+              <PackageCheck :size="11" />
+              {{ linkedBuildLabel(bug) }}
             </span>
           </div>
           <h3>{{ bug.title }}</h3>
@@ -1843,6 +3023,21 @@ async function confirmDeleteBug() {
             <span>创建者 {{ bug.openedBy || '未知' }}</span>
             <span>创建于 {{ bug.openedDate || '未知日期' }}</span>
             <span v-if="bug.assignedTo">指派给 {{ bug.assignedTo }}</span>
+            <span v-if="bug.resolvedBy">解决者 {{ bug.resolvedBy }}</span>
+            <span
+              v-if="zentaoBugFixedAt(bug)"
+              class="zentao-bug-time zentao-bug-time--fixed"
+              :title="`修复备注上传于 ${formatBugTimestamp(zentaoBugFixedAt(bug))}`"
+            >
+              修复于 {{ formatBugTimestamp(zentaoBugFixedAt(bug)) }}
+            </span>
+            <span
+              v-if="zentaoBugVerifiedAt(bug)"
+              class="zentao-bug-time zentao-bug-time--verified"
+              :title="`验证通过于 ${formatBugTimestamp(zentaoBugVerifiedAt(bug))}`"
+            >
+              验证通过于 {{ formatBugTimestamp(zentaoBugVerifiedAt(bug)) }}
+            </span>
           </div>
         </div>
         <div class="zentao-bug-row__actions">
@@ -1868,6 +3063,10 @@ async function confirmDeleteBug() {
               v-else-if="primaryBugAction(bug) === 'test-result'"
               :size="13"
             />
+            <CloudUpload
+              v-else-if="primaryBugAction(bug) === 'update'"
+              :size="13"
+            />
             <FileText v-else :size="13" />
             {{
               primaryBugAction(bug) === 'codex'
@@ -1878,6 +3077,8 @@ async function confirmDeleteBug() {
                     : 'Codex 测试'
                   : primaryBugAction(bug) === 'test-result'
                     ? '查看测试结果'
+                  : primaryBugAction(bug) === 'update'
+                    ? '上传修复备注'
                   : '查看详情'
             }}
           </UiButton>
@@ -1902,9 +3103,9 @@ async function confirmDeleteBug() {
             <FileText v-else :size="13" />
             {{
               secondaryBugAction(bug) === 'resolve'
-                ? '解决 Bug'
+                ? '保存为修复完成'
                 : secondaryBugAction(bug) === 'update'
-                  ? '更新禅道'
+                  ? '上传修复备注'
                   : secondaryBugAction(bug) === 'zentao'
                     ? '打开禅道'
                     : '查看详情'
@@ -1957,9 +3158,136 @@ async function confirmDeleteBug() {
       :page="currentPage"
       :total="filteredBugs.length"
       label="Bug 分页"
+      always-visible
       @update:page="setPage"
     />
     </div>
+
+    <section
+      v-if="activeTab === 'stories'"
+      class="zentao-stories-view"
+    >
+      <header class="zentao-projects-header">
+        <div>
+          <h2>需求清单</h2>
+          <p>
+            {{
+              zentao.connection.configured
+                ? `从 ${zentao.connection.projectIds.length} 个同步项目拉取禅道需求`
+                : '配置禅道连接后，在这里查看项目需求。'
+            }}
+          </p>
+        </div>
+      </header>
+
+      <div class="zentao-builds-toolbar">
+        <UiSearchInput
+          v-model="storySearchQuery"
+          label="搜索禅道需求"
+          placeholder="搜索需求、项目、产品、类型、负责人或状态"
+        />
+        <span>{{ filteredStories.length }} 个需求</span>
+      </div>
+
+      <div
+        v-if="zentao.syncing && zentao.stories.length === 0"
+        class="zentao-projects-state"
+      >
+        <UiFidgetSpinner :size="22" />
+        <span>正在拉取需求清单</span>
+      </div>
+
+      <div
+        v-else-if="pagedStories.length > 0"
+        class="zentao-story-list"
+      >
+        <article
+          v-for="story in pagedStories"
+          :key="story.id"
+          class="zentao-story-row"
+        >
+          <span class="zentao-project-row__icon">
+            <FileText :size="17" />
+          </span>
+          <div class="zentao-story-row__copy">
+            <header>
+              <span class="zentao-story-id">#{{ story.remoteId }}</span>
+              <span
+                class="zentao-story-status"
+                :class="`zentao-story-status--${story.status.toLowerCase()}`"
+              >
+                {{ storyStatusLabel(story) }}
+              </span>
+              <span class="zentao-story-priority">
+                P{{ story.priority || '-' }}
+              </span>
+              <span class="zentao-story-type">
+                {{ storyTypeLabel(story.type) }}
+              </span>
+            </header>
+            <h3>{{ story.title }}</h3>
+            <div class="zentao-build-row__meta">
+              <span>{{ story.projectName || '未知项目' }}</span>
+              <span v-if="story.productName">
+                {{ story.productName }}
+              </span>
+              <span v-if="story.category">
+                {{ storyCategoryLabel(story.category) }}
+              </span>
+              <span v-if="story.assignedTo">
+                指派给 {{ story.assignedTo }}
+              </span>
+              <span v-if="story.openedBy">
+                创建者 {{ story.openedBy }}
+              </span>
+              <span v-if="story.estimate">
+                预计 {{ story.estimate }}h
+              </span>
+              <span v-if="story.changedDate">
+                {{ story.changedDate }}
+              </span>
+            </div>
+          </div>
+          <UiButton
+            size="sm"
+            :disabled="!zentao.connection.configured"
+            @click="openZentaoStory(story)"
+          >
+            <ZentaoMark :size="13" />
+            打开禅道
+          </UiButton>
+        </article>
+      </div>
+
+      <div v-else class="zentao-empty">
+        <span><FileText :size="28" /></span>
+        <strong>
+          {{
+            !zentao.connection.configured
+              ? '先配置禅道连接'
+              : zentao.syncing
+                ? '正在同步需求'
+                : '没有符合条件的需求'
+          }}
+        </strong>
+        <p>
+          {{
+            !zentao.connection.configured
+              ? '保存禅道地址、用户名和密码后同步需求。'
+              : zentao.error ||
+                '点击右上角同步，从禅道拉取所选项目的需求清单。'
+          }}
+        </p>
+      </div>
+
+      <UiPagination
+        :page="storyPage"
+        :total="filteredStories.length"
+        label="需求分页"
+        always-visible
+        @update:page="setStoryPage"
+      />
+    </section>
 
     <section
       v-if="activeTab === 'builds'"
@@ -2035,14 +3363,40 @@ async function confirmDeleteBug() {
               >
                 {{ buildStatusLabel(build.status) }}
               </span>
-              <UiButton
-                class="zentao-build-test-button"
-                size="sm"
-                @click.stop="openTestTaskDialog(build)"
-              >
-                <FlaskConical :size="13" />
-                提交测试
-              </UiButton>
+              <div class="zentao-build-actions">
+                <UiButton
+                  size="sm"
+                  @click.stop="openManagedBuild(build)"
+                >
+                  <Bug :size="13" />
+                  管理 Bug
+                  <span class="zentao-build-bug-count">
+                    {{ build.bugIds?.length ?? 0 }}
+                  </span>
+                </UiButton>
+                <UiButton
+                  class="zentao-build-test-button"
+                  size="sm"
+                  @click.stop="openTestTaskDialog(build)"
+                >
+                  <FlaskConical :size="13" />
+                  提交测试
+                </UiButton>
+                <UiButton
+                  size="sm"
+                  @click.stop="openTransferTestDialog(build)"
+                >
+                  <Rocket :size="13" />
+                  转测
+                </UiButton>
+                <UiButton
+                  size="sm"
+                  @click.stop="openTransferVerificationDialog(build)"
+                >
+                  <ShieldCheck :size="13" />
+                  转测验证
+                </UiButton>
+              </div>
             </header>
             <div class="zentao-build-row__meta">
               <span>{{ build.projectName || '未知项目' }}</span>
@@ -2192,16 +3546,74 @@ async function confirmDeleteBug() {
     @close="closeTestResult"
     @open-url="openZentaoBrowserUrl"
     @sync-note="publishOpenTestResultComment"
+    @request-resolve="requestResolveFromTestResult"
   />
 
-  <EmbeddedBrowserDialog
-    v-if="zentaoBrowser"
-    :url="zentaoBrowser.url"
-    :title="zentaoBrowser.title"
-    :workspace-id="workspaces.activeWorkspaceId"
-    @close="zentaoBrowser = null"
-    @notify="emit('notify', $event)"
-  />
+  <UiDialog
+    v-if="notBugDialogOpen && notBugTarget"
+    title="标记为非 Bug"
+    :description="`Bug #${notBugTarget.remoteId} · 上传判断依据后回写禅道解决状态`"
+    size="wide"
+    height="standard"
+    scroll-mode="body"
+    :suspended="submittingNotBug"
+    @close="closeNotBugDialog"
+  >
+    <form
+      id="zentao-not-bug-form"
+      class="zentao-connection-form"
+      @submit.prevent="submitNotBug"
+    >
+      <UiFormField
+        label="非 Bug 原因"
+        required
+        hint="该原因会作为禅道的解决方案类型，不使用“已修复”。"
+      >
+        <UiSelect
+          :model-value="notBugResolution"
+          :options="[...notBugResolutionOptions]"
+          size="lg"
+          aria-label="选择非 Bug 原因"
+          @update:model-value="
+            notBugResolution = $event as ZentaoNotBugResolution
+          "
+        />
+      </UiFormField>
+      <UiFormField
+        label="判断依据"
+        required
+        hint="文字会写入禅道备注；非 Bug 不强制上传截图。"
+      >
+        <UiTextarea
+          v-model="notBugReason"
+          :rows="7"
+          maxlength="4000"
+          placeholder="说明为什么这不是 Bug，以及验证过程"
+        />
+      </UiFormField>
+      <p v-if="notBugError" class="zentao-connection-error" role="alert">
+        {{ notBugError }}
+      </p>
+    </form>
+    <template #footer>
+      <UiButton
+        size="lg"
+        :disabled="submittingNotBug"
+        @click="closeNotBugDialog"
+      >
+        取消
+      </UiButton>
+      <UiButton
+        variant="primary"
+        size="lg"
+        type="submit"
+        form="zentao-not-bug-form"
+        :loading="submittingNotBug"
+      >
+        {{ submittingNotBug ? '回写中…' : '确认非 Bug' }}
+      </UiButton>
+    </template>
+  </UiDialog>
 
   <UiDialog
     v-if="detailBug"
@@ -2216,6 +3628,34 @@ async function confirmDeleteBug() {
     @close="closeBugDetails"
   >
     <div class="zentao-bug-detail-dialog">
+      <div
+        v-if="filteredBugs.length"
+        class="zentao-bug-detail-pager"
+        aria-label="Bug 详情分页"
+      >
+        <span>{{ detailBugPositionLabel }}</span>
+        <div>
+          <UiButton
+            size="sm"
+            :disabled="detailBugIndex <= 0"
+            @click="openAdjacentBug(-1)"
+          >
+            <ChevronLeft :size="13" />
+            上一单
+          </UiButton>
+          <UiButton
+            size="sm"
+            :disabled="
+              detailBugIndex < 0 ||
+              detailBugIndex >= filteredBugs.length - 1
+            "
+            @click="openAdjacentBug(1)"
+          >
+            下一单
+            <ChevronRight :size="13" />
+          </UiButton>
+        </div>
+      </div>
       <div class="zentao-bug-detail-layout">
         <main class="zentao-bug-detail-main">
           <section class="zentao-bug-steps">
@@ -2229,14 +3669,152 @@ async function confirmDeleteBug() {
             ></div>
           </section>
 
+          <section
+            v-if="detailBug.platformStatus === 'manual_required'"
+            class="zentao-manual-review"
+          >
+            <header>
+              <span>
+                <ShieldQuestion :size="17" />
+              </span>
+              <div>
+                <h3>人工确认与 Codex 复核</h3>
+                <p>
+                  Codex 未能确认这个问题。填写你的判断、复现证据或异议，继续交给同一 Bug 的 Codex 会话重新验证。
+                </p>
+              </div>
+            </header>
+            <div class="zentao-manual-review__editor">
+              <textarea
+                id="zentao-manual-opinion"
+                v-model="manualOpinion"
+                rows="5"
+                maxlength="4000"
+                placeholder="例如：我实际复现了这个问题，操作路径是……，我认为它属于 Bug，因为……"
+                aria-label="人工确认意见"
+                @paste="handleManualReviewPaste"
+              />
+              <div
+                v-if="manualReviewAttachments.length"
+                class="zentao-manual-review__attachments"
+              >
+                <article
+                  v-for="attachment in manualReviewAttachments"
+                  :key="attachment.localId"
+                  class="zentao-manual-review__attachment"
+                  :class="{
+                    'zentao-manual-review__attachment--error':
+                      attachment.error,
+                  }"
+                >
+                  <button
+                    type="button"
+                    class="zentao-manual-review__attachment-preview"
+                    :aria-label="`预览图片 ${attachment.name}`"
+                    :title="`预览 ${attachment.name}`"
+                    @click="previewManualReviewAttachment(attachment)"
+                  >
+                    <img
+                      :src="attachment.previewUrl"
+                      :alt="attachment.name"
+                    />
+                  </button>
+                  <span>
+                    <strong :title="attachment.name">
+                      {{ attachment.name }}
+                    </strong>
+                    <small>
+                      {{
+                        attachment.uploading
+                          ? '上传中…'
+                          : attachment.error || '图片已就绪'
+                      }}
+                    </small>
+                  </span>
+                  <UiFidgetSpinner
+                    v-if="attachment.uploading"
+                    :size="13"
+                  />
+                  <button
+                    v-else
+                    type="button"
+                    class="zentao-manual-review__attachment-remove"
+                    :aria-label="`移除图片 ${attachment.name}`"
+                    title="移除图片"
+                    @click="removeManualReviewAttachment(attachment.localId)"
+                  >
+                    <X :size="13" />
+                  </button>
+                </article>
+              </div>
+              <div class="zentao-manual-review__attachment-tools">
+                <span>
+                  可直接粘贴图片，最多
+                  {{ MANUAL_REVIEW_MAX_ATTACHMENTS }}
+                  张，单张不超过 20MB
+                </span>
+                <UiButton
+                  size="sm"
+                  :disabled="
+                    continuingManualBug ||
+                    manualReviewAttachments.length >=
+                    MANUAL_REVIEW_MAX_ATTACHMENTS
+                  "
+                  @click="manualReviewAttachmentInput?.click()"
+                >
+                  <Images :size="13" />
+                  添加图片
+                </UiButton>
+                <input
+                  ref="manualReviewAttachmentInput"
+                  class="zentao-manual-review__file-input"
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  @change="handleManualReviewAttachmentInput"
+                />
+              </div>
+            </div>
+            <footer>
+              <span>
+                提交后会从“待人工处理”恢复为“修复中”，并要求 Codex 不得直接沿用旧结论。
+              </span>
+              <UiButton
+                variant="primary"
+                size="lg"
+                :loading="continuingManualBug"
+                @click="continueManualBug(detailBug)"
+              >
+                <MessageSquareText
+                  v-if="!continuingManualBug"
+                  :size="14"
+                />
+                {{
+                  continuingManualBug
+                    ? '正在继续…'
+                    : '提交异议并继续'
+                }}
+              </UiButton>
+            </footer>
+          </section>
+
           <section class="zentao-resolution-notes">
             <header>
               <div>
                 <h3>解决备注</h3>
-                <p>解决方案和定位原因先保存在本地，确认后再更新到禅道。</p>
+                <p>
+                  修复完成后才能上传解决方案和定位原因；上传成功后仍保持待验证，不会提前标记已解决。
+                </p>
               </div>
-              <span v-if="detailBug.pushedAt">已更新禅道</span>
-              <span v-else-if="detailBug.localResolved">已保存本地</span>
+              <span v-if="detailBug.verificationCommentAt">
+                验证备注已上传
+              </span>
+              <span v-else-if="detailBug.solutionCommentAt">
+                修复备注已上传
+              </span>
+              <span v-else-if="detailBug.platformStatus === 'fix_completed'">
+                修复完成
+              </span>
             </header>
             <div class="zentao-resolution-notes__grid">
               <label>
@@ -2246,7 +3824,7 @@ async function confirmDeleteBug() {
                   v-model="localSolution"
                   rows="5"
                   maxlength="4000"
-                  :disabled="Boolean(detailBug.pushedAt)"
+                  :disabled="Boolean(detailBug.solutionCommentAt)"
                   placeholder="说明实际修复了什么"
                 />
               </label>
@@ -2256,7 +3834,7 @@ async function confirmDeleteBug() {
                   v-model="localReason"
                   rows="5"
                   maxlength="4000"
-                  :disabled="Boolean(detailBug.pushedAt)"
+                  :disabled="Boolean(detailBug.solutionCommentAt)"
                   placeholder="说明问题根因和定位过程"
                 />
               </label>
@@ -2289,6 +3867,10 @@ async function confirmDeleteBug() {
               <dt>是否确认</dt>
               <dd>{{ detailBug.confirmed ? '已确认' : '未确认' }}</dd>
             </div>
+            <div v-if="detailBug.resolution">
+              <dt>禅道解决原因</dt>
+              <dd>{{ resolutionLabel(detailBug.resolution) }}</dd>
+            </div>
             <div>
               <dt>所属项目</dt>
               <dd>{{ detailBug.projectName || '未关联项目' }}</dd>
@@ -2307,6 +3889,10 @@ async function confirmDeleteBug() {
             <div>
               <dt>指派给</dt>
               <dd>{{ detailBug.assignedTo || '未指派' }}</dd>
+            </div>
+            <div>
+              <dt>解决者</dt>
+              <dd>{{ detailBug.resolvedBy || '暂无' }}</dd>
             </div>
           </dl>
         </aside>
@@ -2358,6 +3944,15 @@ async function confirmDeleteBug() {
             }}
           </UiButton>
           <UiButton
+            v-if="canDevelopZentaoAutomationCase(detailBug)"
+            size="lg"
+            title="自动判断 Web 或接口类型，并在固定自动化分支开发用例"
+            @click="emit('developAutomationCase', detailBug)"
+          >
+            <Workflow :size="14" />
+            开发自动化用例
+          </UiButton>
+          <UiButton
             v-if="offerTestRepair(detailBug)"
             size="lg"
             title="测试未通过时继续让 Codex 定位并修复"
@@ -2368,9 +3963,8 @@ async function confirmDeleteBug() {
           </UiButton>
           <UiButton
             v-if="
-              !detailBug.localResolved &&
-              detailBug.localStatus !== 'resolved' &&
-              !detailBug.pushedAt
+              canSendBugToCodex(detailBug) &&
+              detailBug.platformStatus !== 'manual_required'
             "
             variant="primary"
             size="lg"
@@ -2381,7 +3975,7 @@ async function confirmDeleteBug() {
             交给 Codex 解决
           </UiButton>
           <UiButton
-            v-if="!detailBug.pushedAt"
+            v-if="canResolveBug(detailBug)"
             size="lg"
             :loading="resolvingLocally"
             @click="resolveBugLocally(detailBug)"
@@ -2390,23 +3984,77 @@ async function confirmDeleteBug() {
             {{
               resolvingLocally
                 ? '保存中…'
-                : detailBug.localResolved
-                  ? '保存本地备注'
-                  : '保存并标记为已解决'
+                : '保存为修复完成'
             }}
           </UiButton>
           <UiButton
-            v-if="detailBug.localResolved && !detailBug.pushedAt"
+            v-if="canUpdateBug(detailBug)"
             variant="primary"
             size="lg"
             :loading="pushingToZentao"
             @click="requestPushResolutionToZentao(detailBug)"
           >
             <CloudUpload v-if="!pushingToZentao" :size="14" />
-            {{ pushingToZentao ? '更新中…' : '更新备注到禅道' }}
+            {{
+              pushingToZentao
+                ? '上传中…'
+                : '上传解决方案和定位原因'
+            }}
+          </UiButton>
+          <UiButton
+            v-if="canMarkZentaoBugResolved(detailBug)"
+            variant="primary"
+            size="lg"
+            @click="requestMarkResolved(detailBug)"
+          >
+            <CircleCheck :size="14" />
+            标记为已完成
+          </UiButton>
+          <UiButton
+            v-if="canMarkZentaoBugNotBug(detailBug)"
+            size="lg"
+            @click="openNotBugDialog(detailBug)"
+          >
+            <Ban :size="14" />
+            标记非 Bug
+          </UiButton>
+          <UiButton
+            v-if="canMarkZentaoBugManual(detailBug)"
+            size="lg"
+            :loading="markingManualBugId === detailBug.id"
+            @click="markManualRequired(detailBug)"
+          >
+            <ShieldQuestion
+              v-if="markingManualBugId !== detailBug.id"
+              :size="14"
+            />
+            转待人工处理
           </UiButton>
         </div>
       </footer>
+    </template>
+  </UiDialog>
+
+  <UiDialog
+    v-if="bugImagePreview"
+    :title="bugImagePreview.alt"
+    description="Bug 图片附件预览"
+    size="extra-wide"
+    height="tall"
+    scroll-mode="contained"
+    stacking="browser-dialog"
+    @close="bugImagePreview = null"
+  >
+    <div class="zentao-bug-image-preview">
+      <img
+        :src="bugImagePreview.src"
+        :alt="bugImagePreview.alt"
+      />
+    </div>
+    <template #footer>
+      <UiButton size="lg" @click="bugImagePreview = null">
+        关闭
+      </UiButton>
     </template>
   </UiDialog>
 
@@ -2425,13 +4073,306 @@ async function confirmDeleteBug() {
     @created="handleTestTaskCreated"
   />
 
+  <ZentaoTransferTestDialog
+    v-if="transferTestBuild"
+    :workspace-id="workspaces.activeWorkspaceId"
+    :build="transferTestBuild"
+    @close="closeTransferTestDialog"
+    @open-embedded-browser="emit('openEmbeddedBrowser', $event)"
+    @notify="emit('notify', $event)"
+    @started="transferTestStarted"
+  />
+
+  <ZentaoBuildTransferVerificationDialog
+    v-if="transferVerificationBuild"
+    :build="transferVerificationBuild"
+    @close="closeTransferVerificationDialog"
+    @open-bug="openZentaoBug"
+    @notify="emit('notify', $event)"
+  />
+
+  <UiDialog
+    v-if="managedBuild"
+    :title="`${managedBuild.name} · 关联 Bug`"
+    :description="`${managedBuild.projectName || '未知项目'} · ${managedBuild.bugIds?.length ?? 0} 个禅道关联 Bug`"
+    size="wide"
+    height="standard"
+    scroll-mode="body"
+    @close="closeManagedBuild"
+  >
+    <div class="zentao-build-bugs">
+      <div class="zentao-build-bugs__summary">
+        <span>
+          <small>关联 Bug</small>
+          <strong>{{ managedBuild.bugIds?.length ?? 0 }}</strong>
+        </span>
+        <span>
+          <small>可管理</small>
+          <strong>{{ managedBuildBugs.length }}</strong>
+        </span>
+        <span>
+          <small>未同步</small>
+          <strong>{{ managedBuildMissingBugIds.length }}</strong>
+        </span>
+      </div>
+
+      <section
+        v-if="managedBuildConflicts.length > 0"
+        class="zentao-build-conflicts"
+      >
+        <header>
+          <span>
+            <AlertTriangle :size="16" />
+          </span>
+          <div>
+            <strong>
+              发现 {{ managedBuildConflicts.length }} 个 Bug
+              关联了多个构建
+            </strong>
+            <p>
+              每个 Bug 只能保留一个构建。选择要保留的构建后，
+              平台会同步从其他构建移除关联。
+            </p>
+          </div>
+          <UiButton
+            size="sm"
+            :loading="
+              managedBuildConflictResolvingKey === 'batch'
+            "
+            :disabled="
+              Boolean(managedBuildConflictResolvingKey)
+            "
+            @click="keepAllManagedBuildConflicts"
+          >
+            <Link2
+              v-if="managedBuildConflictResolvingKey !== 'batch'"
+              :size="13"
+            />
+            全部保留当前构建
+          </UiButton>
+        </header>
+        <article
+          v-for="conflict in managedBuildConflicts"
+          :key="conflict.bug.id"
+          class="zentao-build-conflict"
+        >
+          <div>
+            <span>#{{ conflict.bug.remoteId }}</span>
+            <strong>{{ conflict.bug.title }}</strong>
+            <small>
+              当前关联：
+              {{
+                conflict.builds
+                  .map((item) => item.name)
+                  .join(' / ')
+              }}
+            </small>
+          </div>
+          <div class="zentao-build-conflict__actions">
+            <UiButton
+              v-for="targetBuild in conflict.builds"
+              :key="targetBuild.id"
+              size="sm"
+              :loading="
+                managedBuildConflictResolvingKey ===
+                `${targetBuild.id}:${conflict.bug.id}`
+              "
+              :disabled="
+                Boolean(managedBuildConflictResolvingKey)
+              "
+              @click="keepManagedBuildBug(targetBuild, conflict.bug)"
+            >
+              <Link2 :size="13" />
+              保留 {{ targetBuild.name }}
+            </UiButton>
+          </div>
+        </article>
+      </section>
+
+      <div
+        v-if="managedBuildBugsLoading"
+        class="zentao-build-bugs__empty"
+      >
+        <UiFidgetSpinner :size="24" />
+        <strong>正在读取构建关联 Bug</strong>
+      </div>
+
+      <div
+        v-else-if="managedBuildBugs.length > 0"
+        class="zentao-build-bugs__list"
+      >
+        <article
+          v-for="bug in managedBuildBugs"
+          :key="bug.id"
+          class="zentao-build-bug"
+        >
+          <button
+            type="button"
+            class="zentao-build-bug__body"
+            @click="handleManagedBuildBugPrimary(bug)"
+          >
+            <span class="zentao-build-bug__id">
+              #{{ bug.remoteId }}
+            </span>
+            <strong>{{ bug.title }}</strong>
+            <small>
+              严重度 {{ bug.severity || '-' }} ·
+              {{ bugStatusLabel(bug) }} ·
+              {{ bug.assignedTo || '未指派' }}
+            </small>
+          </button>
+          <div class="zentao-build-bug__actions">
+            <UiButton
+              size="sm"
+              @click="handleManagedBuildBugPrimary(bug)"
+            >
+              {{ managedBuildBugActionLabel(bug) }}
+            </UiButton>
+            <UiActionMenu
+              :items="bugMenuItems(bug)"
+              :label="`构建关联 Bug #${bug.remoteId} 更多操作`"
+              :title="`构建关联 Bug #${bug.remoteId} 更多操作`"
+              @select="handleManagedBuildBugMenu(bug, $event)"
+            />
+          </div>
+        </article>
+      </div>
+
+      <div
+        v-else
+        class="zentao-build-bugs__empty"
+      >
+        <Bug :size="24" />
+        <strong>
+          {{
+            (managedBuild.bugIds?.length ?? 0) > 0
+              ? '关联 Bug 尚未同步到工作台'
+              : '该构建暂未关联 Bug'
+          }}
+        </strong>
+        <p>
+          同步禅道后会重新读取构建关联的 Bug。
+        </p>
+      </div>
+
+      <p
+        v-if="managedBuildBugsError"
+        class="zentao-build-bugs__notice"
+      >
+        {{ managedBuildBugsError }}
+      </p>
+
+      <p
+        v-if="managedBuildMissingBugIds.length > 0"
+        class="zentao-build-bugs__notice"
+      >
+        另有 {{ managedBuildMissingBugIds.length }} 个关联 Bug
+        未出现在当前工作台的构建同步数据中，请重新同步禅道。
+      </p>
+    </div>
+
+    <template #footer>
+      <UiButton
+        variant="primary"
+        size="lg"
+        @click="openBuildBugLink"
+      >
+        <Plus :size="14" />
+        关联已完成 Bug
+      </UiButton>
+      <UiButton
+        size="lg"
+        :loading="zentao.syncing"
+        @click="syncManagedBuild"
+      >
+        <RefreshCw v-if="!zentao.syncing" :size="14" />
+        同步禅道
+      </UiButton>
+      <UiButton size="lg" @click="closeManagedBuild">
+        关闭
+      </UiButton>
+    </template>
+  </UiDialog>
+
+  <ZentaoBuildBugLinkDialog
+    v-if="bugLinkBuild"
+    :build="bugLinkBuild"
+    :bugs="completedBuildBugCandidates"
+    @close="closeBuildBugLink"
+    @linked="handleBuildBugsLinked"
+    @open-bug="openZentaoBug"
+  />
+
+  <ZentaoBugBuildDialog
+    v-if="bugBuildEditor"
+    :bug="bugBuildEditor"
+    :builds="zentao.builds"
+    @close="closeBugBuildEditor"
+    @updated="handleBugBuildUpdated"
+  />
+
+  <ZentaoPlanModeDialog
+    v-if="planModeDialogOpen"
+    :config="zentaoPlan.config"
+    :projects="planProjects"
+    :deployments="planDeployments"
+    :environments="testEnvironments.environments"
+    :builds="zentao.builds"
+    @close="planModeDialogOpen = false"
+    @enable="enableZentaoPlan"
+  />
+
+  <UiDialog
+    v-if="bugPendingMarkResolved"
+    title="确认标记为已完成？"
+    :description="`Bug #${bugPendingMarkResolved.remoteId} 将只在平台标记为已完成。`"
+    size="default"
+    height="compact"
+    :suspended="markingResolved"
+    @close="closeMarkResolvedDialog"
+  >
+    <div class="zentao-delete-target zentao-delete-target--dialog">
+      <strong>#{{ bugPendingMarkResolved.remoteId }}</strong>
+      <span>{{ bugPendingMarkResolved.title }}</span>
+      <p class="zentao-resolve-warning">
+        此操作不会修改禅道状态。只有关联构建时，才会将禅道 Bug 改为已解决并指派给创建者。
+      </p>
+      <UiCheckbox
+        v-model="markResolvedConfirmed"
+        label="我已核对验证结果，确认将该 Bug 在平台标记为已完成"
+        :disabled="markingResolved"
+      />
+      <p v-if="markResolvedError" role="alert">
+        {{ markResolvedError }}
+      </p>
+    </div>
+    <template #footer>
+      <UiButton
+        size="lg"
+        :disabled="markingResolved"
+        @click="closeMarkResolvedDialog"
+      >
+        取消
+      </UiButton>
+      <UiButton
+        variant="primary"
+        size="lg"
+        :loading="markingResolved"
+        :disabled="!markResolvedConfirmed"
+        @click="confirmMarkResolved"
+      >
+        {{ markingResolved ? '保存中…' : '确认标记已完成' }}
+      </UiButton>
+    </template>
+  </UiDialog>
+
   <UiConfirmDialog
     v-if="bugPendingPush"
-    title="更新备注到禅道？"
-    :description="`Bug #${bugPendingPush.remoteId} 的解决方案和定位原因将写入禅道。`"
-    warning="这会直接修改禅道中的 Bug 记录，请确认内容无误后继续。"
-    confirm-label="确认更新"
-    busy-label="正在更新…"
+    title="上传解决方案和定位原因？"
+    :description="`Bug #${bugPendingPush.remoteId} 将上传修复备注，并进入待验证。`"
+    warning="本次只写入备注，不会把禅道状态提前改成已解决。"
+    confirm-label="确认上传"
+    busy-label="正在上传…"
     :busy="pushingToZentao"
     @close="bugPendingPush = null"
     @confirm="confirmPushResolutionToZentao"
@@ -2464,7 +4405,7 @@ async function confirmDeleteBug() {
     v-if="bugPendingDelete"
     title="从 8小时工作台移除这个 Bug？"
     description="只会隐藏本地同步记录，不会修改或删除禅道中的 Bug。"
-    warning="移除后再次同步也不会重新出现在 8小时工作台列表，请确认后继续。"
+    warning="如果 Bug 仍存在于禅道，下次同步时会自动恢复到工作台列表。"
     confirm-label="从 8小时工作台移除"
     busy-label="正在移除…"
     :busy="deletingBug"
@@ -2556,7 +4497,22 @@ async function confirmDeleteBug() {
 .zentao-toolbar__actions {
   display: flex;
   flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.zentao-plan-history-count {
+  display: inline-grid;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  color: var(--system-blue);
+  font-size: 11px;
+  background: var(--accent-soft);
+  border-radius: var(--radius-badge);
+  place-items: center;
 }
 
 .zentao-tabs {
@@ -2571,6 +4527,7 @@ async function confirmDeleteBug() {
   position: relative;
   display: inline-flex;
   height: 42px;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   padding: 0 var(--space-2);
@@ -2578,6 +4535,7 @@ async function confirmDeleteBug() {
   font-size: var(--font-body);
   font-weight: var(--weight-regular);
   background: transparent;
+  white-space: nowrap;
 }
 
 .zentao-tabs button::after {
@@ -2834,6 +4792,18 @@ async function confirmDeleteBug() {
   font-size: var(--font-caption);
 }
 
+.zentao-delete-target .zentao-resolve-warning {
+  padding: var(--space-2);
+  color: var(--text-muted);
+  line-height: var(--line-body);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 9%,
+    transparent
+  );
+  border-radius: var(--radius-control);
+}
+
 .zentao-project-selection {
   display: flex;
   align-items: center;
@@ -2855,6 +4825,13 @@ async function confirmDeleteBug() {
 }
 
 .zentao-builds-view {
+  display: flex;
+  min-height: 360px;
+  flex-direction: column;
+  padding: var(--space-4);
+}
+
+.zentao-stories-view {
   display: flex;
   min-height: 360px;
   flex-direction: column;
@@ -2886,6 +4863,102 @@ async function confirmDeleteBug() {
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-panel);
+}
+
+.zentao-story-list {
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-panel);
+}
+
+.zentao-story-row {
+  display: grid;
+  min-width: 0;
+  align-items: start;
+  grid-template-columns: var(--control-lg) minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.zentao-story-row:last-child {
+  border-bottom: 0;
+}
+
+.zentao-story-row:hover {
+  background: var(--hover-bg);
+}
+
+.zentao-story-row__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zentao-story-row__copy > header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.zentao-story-row__copy h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--font-body);
+  font-weight: var(--weight-emphasis);
+  line-height: var(--line-body);
+}
+
+.zentao-story-id {
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+}
+
+.zentao-story-status,
+.zentao-story-priority,
+.zentao-story-type {
+  padding: 2px 6px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  background: var(--surface-inset);
+  border-radius: var(--radius-badge);
+}
+
+.zentao-story-status--active,
+.zentao-story-status--reviewing {
+  color: var(--system-blue);
+  background: var(--accent-soft);
+}
+
+.zentao-story-status--closed {
+  color: var(--system-green);
+  background: color-mix(
+    in srgb,
+    var(--system-green) 9%,
+    transparent
+  );
+}
+
+.zentao-story-status--changed {
+  color: var(--system-orange);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 9%,
+    transparent
+  );
+}
+
+.zentao-story-priority {
+  color: var(--system-orange);
+}
+
+.zentao-story-type {
+  color: var(--text-muted);
 }
 
 .zentao-build-row {
@@ -2931,8 +5004,254 @@ async function confirmDeleteBug() {
   white-space: nowrap;
 }
 
-.zentao-build-test-button {
+.zentao-build-actions {
+  display: flex;
   margin-left: auto;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.zentao-build-bug-count {
+  display: inline-grid;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  color: var(--system-blue);
+  font-size: var(--font-caption);
+  background: var(--accent-soft);
+  border-radius: var(--radius-badge);
+  place-items: center;
+}
+
+.zentao-build-bugs {
+  display: flex;
+  padding: 0 var(--space-5) var(--space-4);
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.zentao-build-conflicts {
+  display: flex;
+  padding: var(--space-3);
+  flex-direction: column;
+  gap: var(--space-2);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 8%,
+    var(--surface)
+  );
+  border: 1px solid color-mix(
+    in srgb,
+    var(--system-orange) 25%,
+    var(--line)
+  );
+  border-radius: var(--radius-control);
+}
+
+.zentao-build-conflicts > header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.zentao-build-conflicts > header > span {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  color: var(--system-orange);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 12%,
+    transparent
+  );
+  border-radius: 8px;
+  place-items: center;
+}
+
+.zentao-build-conflicts > header > .ui-button {
+  margin-left: auto;
+  flex: none;
+}
+
+.zentao-build-conflicts > header strong,
+.zentao-build-conflicts > header p {
+  margin: 0;
+}
+
+.zentao-build-conflicts > header strong {
+  color: var(--text);
+  font-size: var(--font-body);
+}
+
+.zentao-build-conflicts > header p,
+.zentao-build-conflict small {
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  line-height: var(--line-body);
+}
+
+.zentao-build-conflict {
+  display: flex;
+  padding-top: var(--space-2);
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-top: 1px solid color-mix(
+    in srgb,
+    var(--system-orange) 16%,
+    var(--line-soft)
+  );
+}
+
+.zentao-build-conflict > div:first-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.zentao-build-conflict > div:first-child > span {
+  color: var(--system-orange);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+}
+
+.zentao-build-conflict > div:first-child > strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--font-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zentao-build-conflict__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.zentao-build-bugs__summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.zentao-build-bugs__summary > span {
+  display: flex;
+  padding: var(--space-2) var(--space-3);
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface-secondary);
+  border-radius: var(--radius-control);
+}
+
+.zentao-build-bugs__summary small {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.zentao-build-bugs__summary strong {
+  color: var(--text);
+  font-size: var(--font-title);
+}
+
+.zentao-build-bugs__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zentao-build-bug {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  background: var(--surface-secondary);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+}
+
+.zentao-build-bug__body {
+  display: flex;
+  min-width: 0;
+  padding: var(--space-1);
+  flex-direction: column;
+  gap: 3px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.zentao-build-bug__body strong,
+.zentao-build-bug__body small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zentao-build-bug__body strong {
+  color: var(--text);
+  font-size: var(--font-body);
+}
+
+.zentao-build-bug__body small,
+.zentao-build-bug__id {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.zentao-build-bug__id {
+  color: var(--system-blue);
+  font-family: var(--font-mono);
+}
+
+.zentao-build-bug__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.zentao-build-bugs__empty {
+  display: flex;
+  min-height: 180px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--text-subtle);
+  text-align: center;
+  background: var(--surface-secondary);
+  border-radius: var(--radius-control);
+}
+
+.zentao-build-bugs__empty strong {
+  color: var(--text);
+  font-size: var(--font-body);
+}
+
+.zentao-build-bugs__empty p {
+  margin: 0;
+  font-size: var(--font-caption);
+}
+
+.zentao-build-bugs__notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--system-orange);
+  font-size: var(--font-caption);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 8%,
+    transparent
+  );
+  border-radius: var(--radius-control);
 }
 
 .zentao-build-row__meta {
@@ -3317,9 +5636,54 @@ async function confirmDeleteBug() {
   background: var(--accent-soft);
 }
 
-.zentao-bug-status--resolved {
-  color: var(--system-green);
-  background: color-mix(in srgb, var(--system-green) 10%, transparent);
+.zentao-bug-status--pending-fix {
+  color: #007aff;
+  background: color-mix(in srgb, #007aff 11%, transparent);
+}
+
+.zentao-bug-status--fixing {
+  color: #008f95;
+  background: color-mix(in srgb, #008f95 11%, transparent);
+}
+
+.zentao-bug-status--fix-completed {
+  color: #7c5cfc;
+  background: color-mix(in srgb, #7c5cfc 11%, transparent);
+}
+
+.zentao-bug-status--pending-verification {
+  color: #c77700;
+  background: color-mix(in srgb, #c77700 12%, transparent);
+}
+
+.zentao-bug-status--verification-failed {
+  color: var(--system-red);
+  background: color-mix(in srgb, var(--system-red) 10%, transparent);
+}
+
+.zentao-bug-status--verification-blocked {
+  color: #8d6b00;
+  background: color-mix(in srgb, #8d6b00 12%, transparent);
+}
+
+.zentao-bug-status--verified {
+  color: #168a45;
+  background: color-mix(in srgb, #168a45 11%, transparent);
+}
+
+.zentao-bug-status--completed {
+  color: #1f6f8b;
+  background: color-mix(in srgb, #1f6f8b 11%, transparent);
+}
+
+.zentao-bug-status--not-bug {
+  color: #596273;
+  background: color-mix(in srgb, #596273 12%, transparent);
+}
+
+.zentao-bug-status--manual {
+  color: #c03682;
+  background: color-mix(in srgb, #c03682 11%, transparent);
 }
 
 .zentao-bug-confirmed {
@@ -3335,26 +5699,41 @@ async function confirmDeleteBug() {
   );
 }
 
-.zentao-test-status {
-  padding: 2px 5px;
+.zentao-bug-build {
+  display: inline-flex;
+  max-width: 280px;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  overflow: hidden;
   font-size: var(--font-caption);
-  background: var(--canvas);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border-radius: var(--radius-badge);
 }
 
-.zentao-test-status--passed {
-  color: var(--system-green);
-  background: color-mix(in srgb, var(--system-green) 10%, transparent);
+.zentao-bug-build svg {
+  flex: 0 0 auto;
 }
 
-.zentao-test-status--failed {
-  color: var(--system-red);
-  background: color-mix(in srgb, var(--system-red) 9%, transparent);
+.zentao-bug-build--linked {
+  color: var(--system-blue);
+  background: var(--accent-soft);
 }
 
-.zentao-test-status--blocked {
+.zentao-bug-build--conflict {
   color: var(--system-orange);
-  background: color-mix(in srgb, var(--system-orange) 10%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 10%,
+    transparent
+  );
+}
+
+.zentao-bug-build--unlinked {
+  color: var(--text-subtle);
+  background: var(--surface-inset);
+  box-shadow: inset 0 0 0 0.5px var(--line-soft);
 }
 
 .zentao-bug-row h3 {
@@ -3389,6 +5768,14 @@ async function confirmDeleteBug() {
   content: "·";
 }
 
+.zentao-bug-time--fixed {
+  color: var(--system-blue);
+}
+
+.zentao-bug-time--verified {
+  color: var(--system-green);
+}
+
 .zentao-bug-row__actions {
   display: flex;
   flex: 0 0 auto;
@@ -3414,6 +5801,10 @@ async function confirmDeleteBug() {
   gap: 4px;
 }
 
+.zentao-delete-target--dialog {
+  padding: var(--space-2) var(--space-5) var(--space-4);
+}
+
 .zentao-delete-target strong {
   color: var(--text);
   font-family: var(--font-mono);
@@ -3429,6 +5820,28 @@ async function confirmDeleteBug() {
 .zentao-bug-detail-dialog {
   min-height: 0;
   padding: var(--space-3) var(--space-5) var(--space-6);
+}
+
+.zentao-bug-detail-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+  margin-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.zentao-bug-detail-pager > span {
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.zentao-bug-detail-pager > div {
+  display: flex;
+  gap: var(--space-2);
 }
 
 .zentao-bug-detail-layout {
@@ -3577,6 +5990,26 @@ async function confirmDeleteBug() {
   border-radius: var(--radius-control);
 }
 
+.zentao-bug-image-preview {
+  display: flex;
+  min-height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  overflow: auto;
+  background: var(--surface-inset);
+}
+
+.zentao-bug-image-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 210px);
+  object-fit: contain;
+  background: var(--canvas-raised);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-popover);
+}
+
 .zentao-bug-steps__content :deep(pre),
 .zentao-bug-steps__content :deep(code) {
   font-family: var(--font-mono);
@@ -3601,6 +6034,212 @@ async function confirmDeleteBug() {
   padding: 4px 6px;
   text-align: left;
   border: 1px solid var(--line-soft);
+}
+
+.zentao-manual-review {
+  display: flex;
+  padding: var(--space-3);
+  flex-direction: column;
+  gap: var(--space-3);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 6%,
+    var(--canvas-raised)
+  );
+  border: 1px solid color-mix(
+    in srgb,
+    var(--system-orange) 24%,
+    var(--line-soft)
+  );
+  border-radius: 8px;
+}
+
+.zentao-manual-review > header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.zentao-manual-review > header > span {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  color: var(--system-orange);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 12%,
+    transparent
+  );
+  border-radius: var(--radius-control);
+  place-items: center;
+}
+
+.zentao-manual-review h3,
+.zentao-manual-review p {
+  margin: 0;
+}
+
+.zentao-manual-review h3 {
+  color: var(--text);
+  font-size: var(--font-body);
+  font-weight: var(--weight-emphasis);
+}
+
+.zentao-manual-review p {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+}
+
+.zentao-manual-review__editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zentao-manual-review textarea {
+  width: 100%;
+  min-height: 118px;
+  padding: var(--space-2);
+  resize: vertical;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--font-body);
+  line-height: var(--line-body);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-control);
+}
+
+.zentao-manual-review textarea:focus {
+  border-color: var(--system-blue);
+  box-shadow: var(--focus-ring);
+  outline: none;
+}
+
+.zentao-manual-review__attachments {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(180px, 1fr)
+  );
+  gap: var(--space-2);
+}
+
+.zentao-manual-review__attachment {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-control);
+}
+
+.zentao-manual-review__attachment--error {
+  border-color: color-mix(
+    in srgb,
+    var(--system-red) 45%,
+    var(--field-border)
+  );
+}
+
+.zentao-manual-review__attachment-preview {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+  background: var(--surface-inset);
+  border: 0;
+  border-radius: 6px;
+}
+
+.zentao-manual-review__attachment-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.zentao-manual-review__attachment > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.zentao-manual-review__attachment strong,
+.zentao-manual-review__attachment small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zentao-manual-review__attachment strong {
+  color: var(--text);
+  font-size: var(--font-caption);
+}
+
+.zentao-manual-review__attachment small {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.zentao-manual-review__attachment-remove {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-subtle);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+}
+
+.zentao-manual-review__attachment-remove:hover {
+  color: var(--system-red);
+  background: color-mix(
+    in srgb,
+    var(--system-red) 9%,
+    transparent
+  );
+}
+
+.zentao-manual-review__attachment-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.zentao-manual-review__attachment-tools > span {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.zentao-manual-review__file-input {
+  display: none;
+}
+
+.zentao-manual-review > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.zentao-manual-review > footer > span {
+  max-width: 620px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
 }
 
 .zentao-resolution-notes {
@@ -3760,6 +6399,11 @@ async function confirmDeleteBug() {
 }
 
 @media (max-width: 620px) {
+  .zentao-bug-detail-pager {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
   .zentao-toolbar,
   .zentao-list-toolbar {
     align-items: stretch;
@@ -3790,6 +6434,7 @@ async function confirmDeleteBug() {
   }
 
   .zentao-builds-view,
+  .zentao-stories-view,
   .zentao-projects-view {
     padding: var(--space-3);
   }
@@ -3805,6 +6450,30 @@ async function confirmDeleteBug() {
 
   .zentao-build-row {
     padding: var(--space-3);
+  }
+
+  .zentao-story-row {
+    grid-template-columns: var(--control-lg) minmax(0, 1fr);
+    padding: var(--space-3);
+  }
+
+  .zentao-story-row > .ui-button {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .zentao-build-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .zentao-build-bug {
+    align-items: stretch;
+    grid-template-columns: 1fr;
+  }
+
+  .zentao-build-bug__actions {
+    justify-content: flex-end;
   }
 
   .zentao-projects-header {
@@ -3856,6 +6525,15 @@ async function confirmDeleteBug() {
 
   .zentao-resolution-notes__grid {
     grid-template-columns: 1fr;
+  }
+
+  .zentao-manual-review > footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .zentao-manual-review > footer > span {
+    max-width: none;
   }
 
   .zentao-bug-detail-actions > div {

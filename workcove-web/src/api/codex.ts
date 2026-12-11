@@ -1,16 +1,50 @@
 import {
   apiUrl,
   get,
+  getBlob,
   postFormJsonWithHeaders,
   postJsonWithHeaders,
+  putJsonWithHeaders,
 } from '@/api/http'
 
 const START_TIMEOUT_MS = 120_000
+
+export type AgentEngineId = 'codex' | 'claude-code' | 'dsh'
 
 export interface CodexStatus {
   available: boolean
   connected: boolean
   executable: string
+  engine?: AgentEngineId
+  dshAvailable?: boolean
+  dshExecutable?: string
+  dshResolvedExecutable?: string
+  claudeAvailable?: boolean
+  claudeExecutable?: string
+  claudeResolvedExecutable?: string
+}
+
+export interface AgentEngineSettings {
+  engine: AgentEngineId
+  dshExecutable: string
+  dshAvailable: boolean
+  dshResolvedExecutable: string
+  claudeExecutable: string
+  claudeAvailable: boolean
+  claudeResolvedExecutable: string
+  codexAvailable: boolean
+  codexExecutable: string
+}
+
+export interface AutomationCaseSettings {
+  workDirectory: string
+  ntapUrl: string
+  webRepository: string
+  webBranch: string
+  apiRepository: string
+  apiBranch: string
+  workspacePath: string
+  complete: boolean
 }
 
 export interface CodexModelInfo {
@@ -91,6 +125,16 @@ export async function uploadCodexAttachment(
   )
 }
 
+export async function getCodexAttachmentPreview(
+  workspaceId: string,
+  attachmentId: string,
+) {
+  return getBlob(
+    `/codex/attachments/${encodeURIComponent(attachmentId)}?workspaceId=${encodeURIComponent(workspaceId)}`,
+    120_000,
+  )
+}
+
 export async function chooseCodexDirectory() {
   const response = await postJsonWithHeaders<{ path: string | null }>(
     '/codex/directory-picker',
@@ -144,6 +188,7 @@ export async function startCodexTurn(input: {
   attachmentIds?: string[]
   model?: string
   effort?: string
+  sandbox?: CodexSandboxMode
   writableRoots?: string[]
 }) {
   return postJsonWithHeaders<CodexTurnResponse>(
@@ -210,4 +255,40 @@ export function subscribeCodexEvents(
     }
   }
   return () => source.close()
+}
+
+export async function getAgentEngineSettings(): Promise<AgentEngineSettings> {
+  return get<AgentEngineSettings>('/codex/engine')
+}
+
+export async function saveAgentEngineSettings(input: {
+  engine: AgentEngineId
+  dshExecutable: string
+  claudeExecutable: string
+}): Promise<AgentEngineSettings> {
+  return putJsonWithHeaders<AgentEngineSettings>(
+    '/codex/engine',
+    input,
+    { 'X-WorkCove-Action': 'save-agent-engine' },
+    30_000,
+  )
+}
+
+export async function getAutomationCaseSettings() {
+  return get<AutomationCaseSettings>('/codex/automation-settings')
+}
+
+export async function saveAutomationCaseSettings(input: {
+  workDirectory: string
+  ntapUrl: string
+  webRepository: string
+  webBranch: string
+  apiRepository: string
+  apiBranch: string
+}) {
+  return putJsonWithHeaders<AutomationCaseSettings>(
+    '/codex/automation-settings',
+    input,
+    { 'X-WorkCove-Action': 'save-automation-case-settings' },
+  )
 }

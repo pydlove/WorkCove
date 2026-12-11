@@ -13,6 +13,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.function.Consumer;
 
 public final class SshjRemoteDeploymentGateway
         implements RemoteDeploymentGateway {
@@ -28,7 +29,8 @@ public final class SshjRemoteDeploymentGateway
             String remoteDirectory,
             String scriptFilename,
             String scriptContent,
-            Duration timeout) {
+            Duration timeout,
+            Consumer<String> outputConsumer) {
         SshjConnector.ConnectedClient connected =
                 connector.connect(connection, expectedHostKey);
         SSHClient client = connected.client();
@@ -37,7 +39,9 @@ public final class SshjRemoteDeploymentGateway
             session = client.startSession();
             Session.Command command = session.exec(
                     remoteCommand(remoteDirectory, scriptFilename));
-            LogCollector output = new LogCollector(MAX_LOG_CHARS);
+            LogCollector output = new LogCollector(
+                    MAX_LOG_CHARS,
+                    outputConsumer);
             Thread stdout = startReader(
                     command.getInputStream(),
                     output,
@@ -148,10 +152,14 @@ public final class SshjRemoteDeploymentGateway
 
         private final StringBuilder content = new StringBuilder();
         private final int maxChars;
+        private final Consumer<String> outputConsumer;
         private boolean truncated;
 
-        private LogCollector(int maxChars) {
+        private LogCollector(
+                int maxChars,
+                Consumer<String> outputConsumer) {
             this.maxChars = maxChars;
+            this.outputConsumer = outputConsumer;
         }
 
         private synchronized void append(String value) {
@@ -163,15 +171,27 @@ public final class SshjRemoteDeploymentGateway
             }
             if (value.length() <= remaining) {
                 content.append(value);
+                publish(value);
                 return;
             }
             content.append(value, 0, remaining);
-            content.append("\n[平台] 日志过长，后续内容已截断\n");
+            String notice = "\n[平台] 日志过长，后续内容已截断\n";
+            content.append(notice);
+            publish(value.substring(0, remaining) + notice);
             truncated = true;
         }
 
         private synchronized String value() {
             return content.toString();
+        }
+
+        private void publish(String value) {
+            if (outputConsumer == null) return;
+            try {
+                outputConsumer.accept(value);
+            } catch (RuntimeException ignored) {
+                // Log consumers must not interrupt the deployment process.
+            }
         }
     }
 }

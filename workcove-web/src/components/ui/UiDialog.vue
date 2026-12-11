@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { X } from '@lucide/vue'
+import {
+  Maximize2,
+  Minimize2,
+  Minus,
+  PanelTopOpen,
+  X,
+} from '@lucide/vue'
 import {
   computed,
   nextTick,
@@ -9,6 +15,13 @@ import {
   useId,
   type CSSProperties,
 } from 'vue'
+
+import type { UiDialogStacking } from '@/types/ui'
+import {
+  minimizedDialogBottom,
+  registerMinimizedDialog,
+  unregisterMinimizedDialog,
+} from '@/utils/uiDialogDock'
 
 const props = withDefaults(
   defineProps<{
@@ -23,6 +36,7 @@ const props = withDefaults(
     maxHeight?: string
     titleEmphasis?: 'default' | 'prominent'
     surfaceStyle?: CSSProperties
+    stacking?: UiDialogStacking
   }>(),
   {
     description: '',
@@ -34,6 +48,7 @@ const props = withDefaults(
     scrollMode: 'contained',
     maxHeight: '',
     titleEmphasis: 'default',
+    stacking: 'default',
   },
 )
 
@@ -43,8 +58,15 @@ const emit = defineEmits<{
 
 const titleId = useId()
 const descriptionId = useId()
+const instanceId = useId()
 const dialog = ref<HTMLElement | null>(null)
+const restoreButton = ref<HTMLElement | null>(null)
 const previousFocus = ref<HTMLElement | null>(null)
+const minimized = ref(false)
+const maximized = ref(false)
+const restoreStyle = computed<CSSProperties>(() => ({
+  bottom: `${minimizedDialogBottom(instanceId)}px`,
+}))
 const dialogStyle = computed<CSSProperties | undefined>(() =>
   props.maxHeight || props.surfaceStyle
     ? ({
@@ -66,6 +88,7 @@ function focusableElements() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (minimized.value) return
   const dialogs = Array.from(
     document.querySelectorAll<HTMLElement>('[data-ui-dialog]'),
   ).filter((element) => element.offsetParent !== null)
@@ -101,6 +124,24 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+function minimizeDialog() {
+  if (minimized.value) return
+  minimized.value = true
+  registerMinimizedDialog(instanceId)
+  void nextTick(() => restoreButton.value?.focus())
+}
+
+function restoreDialog() {
+  if (!minimized.value) return
+  minimized.value = false
+  unregisterMinimizedDialog(instanceId)
+  void nextTick(() => dialog.value?.focus())
+}
+
+function toggleMaximize() {
+  maximized.value = !maximized.value
+}
+
 onMounted(() => {
   previousFocus.value =
     document.activeElement instanceof HTMLElement
@@ -118,6 +159,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  unregisterMinimizedDialog(instanceId)
   previousFocus.value?.focus()
 })
 </script>
@@ -130,10 +172,20 @@ onBeforeUnmount(() => {
       :class="{
         'ui-dialog-layer--screensaver': variant === 'screensaver',
         'ui-dialog-layer--browser': variant === 'browser',
+        'ui-dialog-layer--stack-browser':
+          stacking === 'browser' || variant === 'browser',
+        'ui-dialog-layer--stack-browser-dialog':
+          stacking === 'browser-dialog',
+        'ui-dialog-layer--minimized': minimized,
       }"
     >
-      <div class="ui-dialog-backdrop" aria-hidden="true" />
+      <div
+        v-if="!minimized"
+        class="ui-dialog-backdrop"
+        aria-hidden="true"
+      />
       <section
+        v-show="!minimized"
         ref="dialog"
         class="ui-dialog"
         :class="{
@@ -145,6 +197,7 @@ onBeforeUnmount(() => {
             titleEmphasis === 'prominent',
           [`ui-dialog--height-${height}`]: true,
           'ui-dialog--body-scroll': scrollMode === 'body',
+          'ui-dialog--maximized': maximized,
         }"
         data-ui-dialog
         :style="dialogStyle"
@@ -165,8 +218,33 @@ onBeforeUnmount(() => {
             >
               <X :size="8" :stroke-width="1.6" />
             </button>
-            <span class="ui-dialog__traffic-minimize" aria-hidden="true" />
-            <span class="ui-dialog__traffic-zoom" aria-hidden="true" />
+            <button
+              class="ui-dialog__traffic-minimize"
+              type="button"
+              aria-label="最小化弹框"
+              title="最小化"
+              @click="minimizeDialog"
+            >
+              <Minus :size="7" :stroke-width="2.8" />
+            </button>
+            <button
+              class="ui-dialog__traffic-zoom"
+              type="button"
+              :aria-label="maximized ? '还原弹框' : '最大化弹框'"
+              :title="maximized ? '还原' : '最大化'"
+              @click="toggleMaximize"
+            >
+              <Minimize2
+                v-if="maximized"
+                :size="7"
+                :stroke-width="2.5"
+              />
+              <Maximize2
+                v-else
+                :size="6"
+                :stroke-width="2.5"
+              />
+            </button>
           </div>
           <div class="ui-dialog__heading">
             <h2 :id="titleId">{{ title }}</h2>
@@ -180,6 +258,20 @@ onBeforeUnmount(() => {
           <slot name="footer" />
         </footer>
       </section>
+      <button
+        v-if="minimized"
+        ref="restoreButton"
+        class="ui-dialog__restore"
+        type="button"
+        :style="restoreStyle"
+        :aria-label="`恢复弹框：${title}`"
+        title="恢复弹框"
+        @click="restoreDialog"
+      >
+        <span class="ui-dialog__restore-dot" aria-hidden="true" />
+        <span class="ui-dialog__restore-title">{{ title }}</span>
+        <PanelTopOpen :size="14" aria-hidden="true" />
+      </button>
     </div>
   </Teleport>
 </template>
@@ -251,12 +343,30 @@ onBeforeUnmount(() => {
   --dialog-height: var(--dialog-height-tall);
 }
 
+.ui-dialog--maximized {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+
 .ui-dialog-layer--screensaver {
   padding: 0;
 }
 
 .ui-dialog-layer--browser {
   padding: 0;
+}
+
+.ui-dialog-layer--stack-browser {
+  z-index: var(--z-browser);
+}
+
+.ui-dialog-layer--stack-browser-dialog {
+  z-index: var(--z-browser-dialog);
+}
+
+.ui-dialog-layer--minimized {
+  pointer-events: none;
 }
 
 .ui-dialog--browser {
@@ -338,30 +448,30 @@ onBeforeUnmount(() => {
 .ui-dialog__traffic-close,
 .ui-dialog__traffic-minimize,
 .ui-dialog__traffic-zoom {
+  display: grid;
   width: 12px;
   height: 12px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 16%);
-}
-
-.ui-dialog__traffic-close {
-  display: grid;
-  padding: 0;
-  color: rgb(91 0 0 / 58%);
-  background: var(--traffic-close);
-  border: 0;
   cursor: pointer;
   place-items: center;
 }
 
+.ui-dialog__traffic-close {
+  color: rgb(91 0 0 / 58%);
+  background: var(--traffic-close);
+}
+
 .ui-dialog__traffic-minimize {
+  color: rgb(94 63 0 / 68%);
   background: var(--traffic-minimize);
-  opacity: 0.52;
 }
 
 .ui-dialog__traffic-zoom {
+  color: rgb(0 82 28 / 68%);
   background: var(--traffic-zoom);
-  opacity: 0.52;
 }
 
 .ui-dialog__traffic svg {
@@ -373,7 +483,9 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.ui-dialog__traffic-close:focus-visible {
+.ui-dialog__traffic-close:focus-visible,
+.ui-dialog__traffic-minimize:focus-visible,
+.ui-dialog__traffic-zoom:focus-visible {
   outline: 2px solid var(--system-blue);
   outline-offset: 2px;
 }
@@ -412,6 +524,58 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.ui-dialog__restore {
+  position: fixed;
+  right: var(--space-6);
+  display: flex;
+  width: min(280px, calc(100vw - var(--space-6) - var(--space-6)));
+  height: 42px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  color: var(--text);
+  text-align: left;
+  pointer-events: auto;
+  background: var(--window-material);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  box-shadow: var(--window-shadow);
+  backdrop-filter: blur(24px) saturate(1.35);
+}
+
+.ui-dialog__restore:hover {
+  background: var(--canvas-raised);
+}
+
+.ui-dialog__restore:focus-visible {
+  outline: 2px solid var(--system-blue);
+  outline-offset: 2px;
+}
+
+.ui-dialog__restore-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  background: var(--system-green);
+  border-radius: 50%;
+}
+
+.ui-dialog__restore-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-dialog__restore > svg {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
 .ui-dialog__footer {
   position: relative;
   z-index: 1;
@@ -420,6 +584,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
+  margin-top: auto;
   padding: var(--space-3) var(--space-5) var(--space-4);
   background: var(--canvas-raised);
   border-top: 1px solid var(--line-soft);
@@ -451,6 +616,12 @@ onBeforeUnmount(() => {
     height: auto;
   }
 
+  .ui-dialog--maximized {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+  }
+
   .ui-dialog--browser {
     height: 100dvh;
     max-height: none;
@@ -468,6 +639,14 @@ onBeforeUnmount(() => {
 
   .ui-dialog__footer {
     padding: var(--space-3) var(--space-4);
+  }
+
+  .ui-dialog__restore {
+    right: var(--space-4);
+    width: min(
+      280px,
+      calc(100vw - var(--space-4) - var(--space-4))
+    );
   }
 
   .ui-dialog__close {

@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 
 import UiButton from '@/components/ui/UiButton.vue'
 import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
+import SettingsCard from '@/components/ui/SettingsCard.vue'
 import { useScreensaverStore } from '@/stores/useScreensaverStore'
 import { SCREENSAVER_PRESETS } from '@/types/screensaver'
 import { fileToScreensaverWebp } from '@/utils/image'
@@ -64,10 +65,7 @@ function removeCustom() {
 </script>
 
 <template>
-  <section class="settings-group screensaver-settings">
-    <header>
-      <h2>屏保</h2>
-    </header>
+  <SettingsCard class="screensaver-settings" title="屏保">
     <div class="screensaver-settings__intro">
       <div>
         <strong>休息画面</strong>
@@ -193,14 +191,10 @@ function removeCustom() {
       accept="image/jpeg,image/png,image/webp"
       @change="handleUpload"
     />
-  </section>
+  </SettingsCard>
 </template>
 
 <style scoped>
-.screensaver-settings {
-  overflow: hidden;
-}
-
 .screensaver-settings__intro {
   display: flex;
   align-items: center;
@@ -237,7 +231,7 @@ function removeCustom() {
 
 .screensaver-settings__grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: var(--space-3);
   padding: var(--space-4);
 }
@@ -357,8 +351,7 @@ function removeCustom() {
   gap: 2px;
 }
 
-.screensaver-option__copy strong,
-.screensaver-option__copy small {
+.screensaver-option__copy strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -373,6 +366,8 @@ function removeCustom() {
 .screensaver-option__copy small {
   color: var(--text-subtle);
   font-size: var(--font-caption);
+  line-height: var(--line-caption);
+  white-space: normal;
 }
 
 .screensaver-settings__error {
@@ -397,7 +392,7 @@ function removeCustom() {
   }
 
   .screensaver-settings__grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
     padding: var(--space-3);
   }
 }

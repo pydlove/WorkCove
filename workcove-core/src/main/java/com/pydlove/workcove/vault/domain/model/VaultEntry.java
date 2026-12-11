@@ -1,6 +1,7 @@
 package com.pydlove.workcove.vault.domain.model;
 
 import java.time.Instant;
+import java.util.List;
 
 public record VaultEntry(
         Long id,
@@ -9,10 +10,13 @@ public record VaultEntry(
         String name,
         String username,
         String passwordCiphertext,
-        String url,
+        List<String> urls,
         String category,
         String notes,
         Instant createdAt,
         Instant updatedAt
 ) {
+    public VaultEntry {
+        urls = urls == null ? List.of() : List.copyOf(urls);
+    }
 }

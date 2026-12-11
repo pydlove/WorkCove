@@ -219,7 +219,7 @@ export function buildThinBackend(projectDirectory, outputDirectory) {
   )
 
   const thinJar = path.join(outputDirectory, 'workcove-boot.jar')
-  fs.copyFileSync(backendJar, thinJar)
+  createMergedThinJar(projectDirectory, backendJar, thinJar)
   run(
     'mvn',
     [
@@ -236,6 +236,55 @@ export function buildThinBackend(projectDirectory, outputDirectory) {
     thinJar,
     librariesDirectory,
     thinJarSize: fs.statSync(thinJar).size,
+  }
+}
+
+export function createMergedThinJar(
+  projectDirectory,
+  bootJar,
+  destination,
+) {
+  const staging = fs.mkdtempSync(
+    path.join(path.dirname(destination), '.thin-jar-'),
+  )
+  try {
+    for (const [module, pattern] of [
+      ['workcove-commons', /^workcove-commons-.*\.jar$/],
+      ['workcove-core', /^workcove-core-.*\.jar$/],
+      ['workcove-infrastructure', /^workcove-infrastructure-.*\.jar$/],
+      ['workcove-interfaces', /^workcove-interfaces-.*\.jar$/],
+    ]) {
+      const jar = findFile(
+        path.join(projectDirectory, module, 'target'),
+        pattern,
+      )
+      const excludes =
+        module === 'workcove-infrastructure'
+          ? ['db/migration/*', 'mapper/*', 'native/*']
+          : []
+      run('unzip', [
+        '-q',
+        '-o',
+        jar,
+        '-d',
+        staging,
+        ...(excludes.length > 0
+          ? ['-x', ...excludes]
+          : []),
+      ])
+    }
+    // Boot resources and manifest must win over module metadata.
+    run('unzip', ['-q', '-o', bootJar, '-d', staging])
+    run('jar', [
+      '--create',
+      '--file',
+      destination,
+      '-C',
+      staging,
+      '.',
+    ])
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true })
   }
 }
 

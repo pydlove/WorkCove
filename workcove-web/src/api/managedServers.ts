@@ -63,6 +63,17 @@ export const openManagedServer = (
     ACTION_HEADER,
   )
 
+export const probeManagedServerInventory = (
+  id: number,
+  workspaceId: string,
+) =>
+  postJsonWithHeaders<ManagedServer>(
+    `/development/servers/${id}/inventory?workspaceId=${encodeURIComponent(workspaceId)}`,
+    {},
+    ACTION_HEADER,
+    120_000,
+  )
+
 export const copyManagedServer = (
   id: number,
   sourceWorkspaceId: string,

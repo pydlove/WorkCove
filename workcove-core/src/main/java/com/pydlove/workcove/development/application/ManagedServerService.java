@@ -3,9 +3,12 @@ package com.pydlove.workcove.development.application;
 import com.pydlove.workcove.development.application.command.ManagedServerCommand;
 import com.pydlove.workcove.development.application.query.ManagedServerView;
 import com.pydlove.workcove.development.domain.model.ManagedServer;
+import com.pydlove.workcove.development.domain.model.ServerInventory;
 import com.pydlove.workcove.development.domain.model.ServerTool;
 import com.pydlove.workcove.development.domain.port.CredentialCipher;
+import com.pydlove.workcove.development.domain.port.ServerInventoryGateway;
 import com.pydlove.workcove.development.domain.port.ServerLauncher;
+import com.pydlove.workcove.development.domain.port.SshTerminalGateway;
 import com.pydlove.workcove.development.domain.repository.ManagedServerRepository;
 import com.pydlove.workcove.shared.domain.DomainException;
 
@@ -18,16 +21,21 @@ public class ManagedServerService {
     private final ManagedServerRepository repository;
     private final CredentialCipher credentialCipher;
     private final ServerLauncher serverLauncher;
+    private final ServerInventoryGateway inventoryGateway;
     private final Clock clock;
 
     public ManagedServerService(
             ManagedServerRepository repository,
             CredentialCipher credentialCipher,
             ServerLauncher serverLauncher,
+            ServerInventoryGateway inventoryGateway,
             Clock clock) {
         this.repository = Objects.requireNonNull(repository, "服务器仓储");
         this.credentialCipher = Objects.requireNonNull(credentialCipher, "凭据加密器");
         this.serverLauncher = Objects.requireNonNull(serverLauncher, "服务器启动器");
+        this.inventoryGateway = Objects.requireNonNull(
+                inventoryGateway,
+                "服务器硬件探测");
         this.clock = Objects.requireNonNull(clock, "时钟");
     }
 
@@ -141,6 +149,40 @@ public class ManagedServerService {
                         server.getUsername(),
                         password),
                 tool);
+    }
+
+    public ManagedServerView probeInventory(
+            long ownerId,
+            String workspaceId,
+            long id) {
+        ManagedServer server = requireServer(ownerId, workspaceId, id);
+        SshTerminalGateway.HostKey expectedHostKey =
+                server.getHostKeyPublicKey() == null
+                        ? null
+                        : new SshTerminalGateway.HostKey(
+                                server.getHostKeyAlgorithm(),
+                                server.getHostKeyFingerprint(),
+                                server.getHostKeyPublicKey());
+        ServerInventoryGateway.Snapshot snapshot =
+                inventoryGateway.inspect(
+                        new SshTerminalGateway.Connection(
+                                server.getHost(),
+                                server.getPort(),
+                                server.getUsername(),
+                                credentialCipher.decrypt(
+                                        server.getPasswordCiphertext())),
+                        expectedHostKey);
+        return ManagedServerView.from(repository.save(
+                server.recordInventory(
+                        new ServerInventory(
+                                snapshot.operatingSystem(),
+                                snapshot.architecture(),
+                                snapshot.cpuModel(),
+                                snapshot.cpuCores(),
+                                snapshot.memoryBytes(),
+                                snapshot.diskBytes(),
+                                clock.instant()),
+                        clock.instant())));
     }
 
     private ManagedServer requireServer(

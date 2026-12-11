@@ -3,8 +3,10 @@ import test from 'node:test'
 
 import type { WellnessData } from '../src/types/wellness.ts'
 import {
+  localDateKey,
   wellnessClockMode,
   wellnessClockOutConfirmation,
+  wellnessDaySummary,
   wellnessReminderBaseline,
 } from '../src/utils/wellness.ts'
 
@@ -163,4 +165,35 @@ test('uses the latest action after clock-in as the next reminder baseline', () =
     ),
     action.getTime(),
   )
+})
+
+test('does not carry wellness counters into the weekend', () => {
+  const data = wellnessData()
+  data.actions = [
+    {
+      id: 'friday-water',
+      type: 'water',
+      occurredAt: new Date(2026, 9, 30, 16, 0).toISOString(),
+    },
+    {
+      id: 'friday-stand',
+      type: 'stand',
+      occurredAt: new Date(2026, 9, 30, 16, 10).toISOString(),
+    },
+    {
+      id: 'friday-restroom',
+      type: 'restroom',
+      occurredAt: new Date(2026, 9, 30, 16, 20).toISOString(),
+    },
+  ]
+  const saturday = new Date(2026, 9, 31, 9, 0)
+  const summary = wellnessDaySummary(
+    data,
+    localDateKey(saturday),
+    saturday,
+  )
+
+  assert.equal(summary.water, 0)
+  assert.equal(summary.movements, 0)
+  assert.equal(summary.restroom, 0)
 })

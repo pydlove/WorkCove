@@ -2,6 +2,7 @@ package com.pydlove.workcove.development.domain.port;
 
 import com.pydlove.workcove.development.domain.model.GitBranchInfo;
 import com.pydlove.workcove.development.domain.model.GitCommitInfo;
+import com.pydlove.workcove.development.domain.model.GitDiscoveredRepository;
 import com.pydlove.workcove.development.domain.model.GitFileContent;
 import com.pydlove.workcove.development.domain.model.GitOperationCommand;
 import com.pydlove.workcove.development.domain.model.GitOperationResult;
@@ -14,6 +15,12 @@ import java.util.List;
 public interface GitRepositoryGateway {
 
     GitRepositoryStatus inspect(String path);
+
+    default List<GitDiscoveredRepository> discover(
+            String path,
+            String query) {
+        return List.of();
+    }
 
     List<GitBranchInfo> branches(String path);
 

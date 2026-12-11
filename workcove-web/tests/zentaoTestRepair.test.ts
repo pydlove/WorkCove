@@ -32,15 +32,23 @@ const bug = {
   steps: '进入告警列表\n翻到最后一页',
 } as ZentaoBug
 
-test('failed and blocked tests trigger automatic repair', () => {
+test('only completed failed tests trigger automatic repair', () => {
   assert.equal(shouldAutoRepairZentaoTest(result), true)
   assert.equal(
     shouldAutoRepairZentaoTest({ ...result, status: 'blocked' }),
-    true,
+    false,
   )
   assert.equal(
     shouldAutoRepairZentaoTest({ ...result, status: 'passed' }),
     false,
+  )
+  assert.equal(
+    shouldAutoRepairZentaoTest(result, 'failed'),
+    false,
+  )
+  assert.equal(
+    shouldAutoRepairZentaoTest(result, 'completed'),
+    true,
   )
 })
 
@@ -53,6 +61,7 @@ test('repair prompt contains bug, evidence and required output', () => {
   assert.match(prompt, /解决方案：/)
   assert.match(prompt, /定位原因：/)
   assert.match(prompt, /验证结果：/)
+  assert.match(prompt, /即使判断不是代码缺陷/)
   assert.equal(
     zentaoTestRepairTitle(bug, result),
     '修复测试未通过：Bug #31844 最后一页下一页按钮应禁用',

@@ -1,3 +1,5 @@
+import type { ZentaoPlanTaskContext } from '@/types/zentaoPlan'
+
 export type CodexSessionStatus = 'idle' | 'running' | 'error'
 export type CodexAccessMode = 'workspace' | 'full'
 export type CodexTaskStatus =
@@ -82,6 +84,29 @@ export interface CodexTaskAttachment {
   kind: 'image' | 'file'
 }
 
+export interface ZentaoAutomationCaseContext {
+  bugId: number
+  bugRemoteId: string
+  bugTitle: string
+  workspacePath: string
+  projectName?: string
+}
+
+export type CodexTaskResourceKind =
+  | 'git'
+  | 'database'
+  | 'deployment'
+  | 'server'
+  | 'website'
+  | 'application'
+
+export interface CodexTaskResource {
+  key: string
+  kind: CodexTaskResourceKind
+  name: string
+  meta: string
+}
+
 export interface CodexTask {
   id: string
   turnId: string
@@ -125,9 +150,15 @@ export interface CodexTask {
   zentaoTestResultSavedAt?: string | null
   zentaoTestRepairTaskId?: string
   zentaoTestRepairTriggeredAt?: string | null
+  zentaoPlanTask?: ZentaoPlanTaskContext
+  zentaoAutomationCase?: ZentaoAutomationCaseContext
+  workNoteId?: string
+  workNoteTitle?: string
+  workNoteResolvedAt?: string | null
   userTaskId?: number
   codeReviewId?: string
   codeReviewMode?: 'initial' | 'repair'
+  developmentResources?: CodexTaskResource[]
   attachments?: CodexTaskAttachment[]
   activities: CodexActivity[]
   timeline?: CodexTimelineEntry[]
@@ -158,6 +189,8 @@ export interface CodexSession {
   reasoningEffort?: string
   status: CodexSessionStatus
   unread?: boolean
+  archived?: boolean
+  archivedAt?: string | null
   createdAt: string
   updatedAt: string
   activeTaskId: string

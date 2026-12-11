@@ -8,7 +8,10 @@ import com.pydlove.workcove.development.application.command.ZentaoResolveCommand
 import com.pydlove.workcove.development.application.command.ZentaoTestAttachment;
 import com.pydlove.workcove.development.application.command.ZentaoTestTaskCreateCommand;
 import com.pydlove.workcove.development.application.query.ZentaoBugView;
+import com.pydlove.workcove.development.application.query.ZentaoBuildBugConflictView;
+import com.pydlove.workcove.development.application.query.ZentaoBuildBugManualVerificationView;
 import com.pydlove.workcove.development.application.query.ZentaoBuildOptionsView;
+import com.pydlove.workcove.development.application.query.ZentaoBuildPushView;
 import com.pydlove.workcove.development.application.query.ZentaoBuildView;
 import com.pydlove.workcove.development.application.query.ZentaoConnectionView;
 import com.pydlove.workcove.development.application.query.ZentaoCreatedBuildView;
@@ -16,7 +19,9 @@ import com.pydlove.workcove.development.application.query.ZentaoCreatedTestTaskV
 import com.pydlove.workcove.development.application.query.ZentaoMediaView;
 import com.pydlove.workcove.development.application.query.ZentaoProjectView;
 import com.pydlove.workcove.development.application.query.ZentaoSyncResult;
+import com.pydlove.workcove.development.application.query.ZentaoStoryView;
 import com.pydlove.workcove.development.application.query.ZentaoSystemView;
+import com.pydlove.workcove.development.application.query.ZentaoTestCommentResult;
 import com.pydlove.workcove.development.application.query.ZentaoTestEvidenceMediaView;
 import com.pydlove.workcove.development.application.query.ZentaoTestEvidenceView;
 import com.pydlove.workcove.development.application.query.ZentaoTestRunView;
@@ -42,7 +47,6 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/development/zentao")
@@ -139,6 +143,26 @@ public class ZentaoController {
                 workspaceId);
     }
 
+    @GetMapping("/stories")
+    public List<ZentaoStoryView> stories(
+            @RequestParam String workspaceId,
+            HttpServletRequest request) {
+        return zentaoService.stories(
+                currentUserId(request),
+                workspaceId);
+    }
+
+    @GetMapping("/builds/{id}/bugs")
+    public List<ZentaoBugView> buildBugs(
+            @PathVariable long id,
+            @RequestParam String workspaceId,
+            HttpServletRequest request) {
+        return zentaoService.buildBugs(
+                currentUserId(request),
+                workspaceId,
+                id);
+    }
+
     @GetMapping("/build-options")
     public ZentaoBuildOptionsView buildOptions(
             @RequestParam String workspaceId,
@@ -189,6 +213,67 @@ public class ZentaoController {
                         body.builder(),
                         body.date(),
                         body.downloadUrl()));
+    }
+
+    @PostMapping("/builds/{id}/push")
+    public ZentaoBuildPushView pushBuild(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody PushBuildRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.pushBuild(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                body.bugIds());
+    }
+
+    @PostMapping("/builds/{id}/bugs/{bugId}/keep")
+    public ZentaoBuildBugConflictView keepBuildBug(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @PathVariable long bugId,
+            @RequestBody WorkspaceRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.resolveBuildBugConflict(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                bugId);
+    }
+
+    @GetMapping("/builds/{id}/manual-verifications")
+    public List<ZentaoBuildBugManualVerificationView>
+            buildBugManualVerifications(
+                    @PathVariable long id,
+                    @RequestParam String workspaceId,
+                    HttpServletRequest request) {
+        return zentaoService.buildBugManualVerifications(
+                currentUserId(request),
+                workspaceId,
+                id);
+    }
+
+    @PostMapping("/builds/{id}/bugs/{bugId}/manual-verification")
+    public ZentaoBuildBugManualVerificationView
+            markBuildBugManualVerificationPassed(
+                    @RequestHeader(
+                            value = "X-WorkCove-Action",
+                            required = false) String action,
+                    @PathVariable long id,
+                    @PathVariable long bugId,
+                    @RequestBody WorkspaceRequest body,
+                    HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.markBuildBugManualVerificationPassed(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                bugId);
     }
 
     @PostMapping("/builds/{id}/test-tasks")
@@ -247,7 +332,7 @@ public class ZentaoController {
     }
 
     @PostMapping("/bugs/{id}/test-comment")
-    public Map<String, Boolean> commentTestResult(
+    public ZentaoTestCommentResult commentTestResult(
             @RequestHeader(value = "X-WorkCove-Action", required = false)
             String action,
             @PathVariable long id,
@@ -276,16 +361,28 @@ public class ZentaoController {
                                             evidence.content());
                                 })
                                 .toList();
-        return Map.of(
-                "alreadyExists",
-                zentaoService.commentTestResult(
-                        ownerId,
-                        body.workspaceId(),
-                        id,
-                        body.runId(),
-                        body.environment(),
-                        body.proof(),
-                        screenshots));
+        return zentaoService.commentTestResult(
+                ownerId,
+                body.workspaceId(),
+                id,
+                body.runId(),
+                body.environment(),
+                body.proof(),
+                screenshots);
+    }
+
+    @PostMapping("/bugs/{id}/mark-resolved")
+    public ZentaoBugView markVerifiedResolved(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody WorkspaceRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.markVerifiedResolved(
+                currentUserId(request),
+                body.workspaceId(),
+                id);
     }
 
     @GetMapping("/bugs/{id}/test-runs/{runId}/evidence")
@@ -370,6 +467,96 @@ public class ZentaoController {
                 body.reason());
     }
 
+    @PutMapping("/bugs/{id}/fixing")
+    public ZentaoBugView markFixing(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody WorkspaceRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.markFixing(
+                currentUserId(request),
+                body.workspaceId(),
+                id);
+    }
+
+    @PutMapping("/bugs/{id}/fix-completed")
+    public ZentaoBugView completeFix(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody ResolveLocalRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.completeFix(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                body.solution(),
+                body.reason());
+    }
+
+    @PostMapping("/bugs/{id}/solution-comment")
+    public ZentaoBugView publishSolutionComment(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody WorkspaceRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.publishSolutionComment(
+                currentUserId(request),
+                body.workspaceId(),
+                id);
+    }
+
+    @PutMapping("/bugs/{id}/verification")
+    public ZentaoBugView recordVerification(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody VerificationRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.recordVerification(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                body.status());
+    }
+
+    @PostMapping("/bugs/{id}/not-bug")
+    public ZentaoBugView markNotBug(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody NotBugRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.markNotBug(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                body.resolution(),
+                body.reason());
+    }
+
+    @PutMapping("/bugs/{id}/manual-required")
+    public ZentaoBugView markManualRequired(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long id,
+            @RequestBody ManualRequiredRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return zentaoService.markManualRequired(
+                currentUserId(request),
+                body.workspaceId(),
+                id,
+                body.reason());
+    }
+
     @DeleteMapping("/bugs/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteBug(
@@ -425,6 +612,25 @@ public class ZentaoController {
     ) {
     }
 
+    public record VerificationRequest(
+            String workspaceId,
+            String status
+    ) {
+    }
+
+    public record NotBugRequest(
+            String workspaceId,
+            String resolution,
+            String reason
+    ) {
+    }
+
+    public record ManualRequiredRequest(
+            String workspaceId,
+            String reason
+    ) {
+    }
+
     public record ResolveLocalRequest(
             String workspaceId,
             String solution,
@@ -455,6 +661,12 @@ public class ZentaoController {
             String end,
             String testReport,
             String name
+    ) {
+    }
+
+    public record PushBuildRequest(
+            String workspaceId,
+            List<Long> bugIds
     ) {
     }
 }

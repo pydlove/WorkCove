@@ -21,7 +21,6 @@ import {
 import ShortcutDialog from '@/components/business/workbench/ShortcutDialog.vue'
 import ShortcutVisual from '@/components/business/workbench/ShortcutVisual.vue'
 import WebsiteCategoryDialog from '@/components/business/websites/WebsiteCategoryDialog.vue'
-import EmbeddedBrowserDialog from '@/components/business/websites/EmbeddedBrowserDialog.vue'
 import WorkspaceBatchBar from '@/components/business/workspaces/WorkspaceBatchBar.vue'
 import WorkspaceTransferDialog, {
   type WorkspaceTransferMode,
@@ -53,6 +52,7 @@ import { openWebsiteUrl } from '@/utils/openWebsite'
 
 const emit = defineEmits<{
   notify: [message: string]
+  openEmbeddedBrowser: [payload: { url: string; title: string }]
 }>()
 
 const session = useAuthStore()
@@ -72,7 +72,6 @@ const categoryOrder = ref<string[]>([])
 const draggingCategory = ref('')
 const dragOverCategory = ref('')
 const dragPointerId = ref<number | null>(null)
-const embeddedWebsite = ref<WebsiteShortcut | null>(null)
 const supportsEmbeddedBrowser = Boolean(
   window.workCoveDesktop?.openEmbeddedBrowser,
 )
@@ -427,7 +426,10 @@ function moveCategoryByKeyboard(
 
 async function openWebsite(website: WebsiteShortcut) {
   if (supportsEmbeddedBrowser) {
-    embeddedWebsite.value = website
+    emit('openEmbeddedBrowser', {
+      url: website.url,
+      title: website.name,
+    })
     shortcuts.recordWebsiteClick(website.id)
     return
   }
@@ -647,15 +649,6 @@ async function openWebsite(website: WebsiteShortcut) {
       @close="closeDialog"
       @save="saveWebsite"
       @remove="removeWebsite"
-    />
-
-    <EmbeddedBrowserDialog
-      v-if="embeddedWebsite"
-      :url="embeddedWebsite.url"
-      :title="embeddedWebsite.name"
-      :workspace-id="embeddedWebsite.workspaceId"
-      @close="embeddedWebsite = null"
-      @notify="emit('notify', $event)"
     />
 
     <WorkspaceTransferDialog

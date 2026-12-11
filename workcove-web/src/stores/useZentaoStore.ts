@@ -1,25 +1,39 @@
 import { defineStore } from 'pinia'
 
 import {
+  completeZentaoBugFix,
   confirmZentaoBug,
   createZentaoBuild,
   createZentaoTestTask,
   deleteZentaoBug,
   getZentaoConnection,
+  keepZentaoBuildBug,
+  listZentaoBuildBugs,
+  listZentaoBuildBugManualVerifications,
   listZentaoBuilds,
   listZentaoBuildOptions,
   listZentaoBugs,
   listZentaoProjects,
+  listZentaoStories,
   listZentaoSystems,
+  pushZentaoBuild,
   resolveZentaoBug,
   resolveZentaoBugLocally,
   listZentaoTestTaskOptions,
+  markZentaoBugFixing,
+  markZentaoBugManualRequired,
+  markZentaoBugNotBug,
+  markZentaoBugResolved,
+  markZentaoBuildBugManualVerificationPassed,
+  publishZentaoBugSolution,
+  recordZentaoBugVerification,
   saveZentaoConnection,
   syncZentaoBugs,
 } from '@/api/zentao'
 import type {
   ZentaoBug,
   ZentaoBuild,
+  ZentaoBuildBugManualVerification,
   ZentaoBuildCreateInput,
   ZentaoBuildOptions,
   ZentaoConnection,
@@ -27,13 +41,18 @@ import type {
   ZentaoCreatedBuild,
   ZentaoCreatedTestTask,
   ZentaoLocalResolveInput,
+  ZentaoNotBugInput,
   ZentaoProjectInput,
   ZentaoResolveInput,
   ZentaoSystem,
+  ZentaoStory,
   ZentaoTestTaskCreateInput,
   ZentaoTestTaskOptions,
+  ZentaoVerificationStatus,
 } from '@/types/zentao'
+import type { CodexTaskAttachment } from '@/types/codex'
 import type { TestEnvironment } from '@/types/testEnvironment'
+import type { ZentaoPlanTaskContext } from '@/types/zentaoPlan'
 
 const EMPTY_CONNECTION: ZentaoConnection = {
   configured: false,
@@ -50,20 +69,28 @@ export const useZentaoStore = defineStore('zentao', {
     workspaceId: '',
     connection: { ...EMPTY_CONNECTION } as ZentaoConnection,
     bugs: [] as ZentaoBug[],
+    stories: [] as ZentaoStory[],
     builds: [] as ZentaoBuild[],
     selectedBugId: 0,
     codexPrefillRequest: null as {
       bugIds: number[]
       prompt: string
+      displayPrompt?: string
+      bugs: ZentaoBug[]
       nonce: number
+      attachments: CodexTaskAttachment[]
     } | null,
     codexTestPrefillRequest: null as {
       bugId: number
       runId: string
       evidenceDirectory: string
       environment: TestEnvironment
-      username: string
-      password: string
+      cwd?: string
+      sessionId?: string
+      autoSend?: boolean
+      planTask?: ZentaoPlanTaskContext
+      bug?: ZentaoBug
+      deploymentHandledByCodex?: boolean
       nonce: number
     } | null,
     loading: false,
@@ -74,7 +101,11 @@ export const useZentaoStore = defineStore('zentao', {
   getters: {
     activeBugs: (state) =>
       state.bugs.filter(
-        (bug) => bug.active && bug.localStatus !== 'resolved',
+        (bug) =>
+          !bug.localDeleted &&
+          bug.platformStatus !== 'verified_completed' &&
+          bug.platformStatus !== 'verified_resolved' &&
+          bug.platformStatus !== 'not_bug_resolved',
       ),
     selectedBug(state): ZentaoBug | null {
       return (
@@ -83,6 +114,11 @@ export const useZentaoStore = defineStore('zentao', {
     },
   },
   actions: {
+    replaceBug(updated: ZentaoBug) {
+      this.bugs = this.bugs.map((bug) =>
+        bug.id === updated.id ? updated : bug,
+      )
+    },
     async load(email: string, workspaceId: string, force = false) {
       const normalizedEmail = email.trim().toLocaleLowerCase('en-US')
       if (!normalizedEmail || !workspaceId) {
@@ -90,6 +126,7 @@ export const useZentaoStore = defineStore('zentao', {
         this.workspaceId = ''
         this.connection = { ...EMPTY_CONNECTION }
         this.bugs = []
+        this.stories = []
         this.builds = []
         this.selectedBugId = 0
         this.codexPrefillRequest = null
@@ -117,15 +154,17 @@ export const useZentaoStore = defineStore('zentao', {
       if (workspaceChanged) {
         this.connection = { ...EMPTY_CONNECTION }
         this.bugs = []
+        this.stories = []
         this.builds = []
         this.selectedBugId = 0
         this.codexPrefillRequest = null
         this.codexTestPrefillRequest = null
       }
       try {
-        const [connection, bugs, builds] = await Promise.all([
+        const [connection, bugs, stories, builds] = await Promise.all([
           getZentaoConnection(workspaceId),
           listZentaoBugs(workspaceId),
+          listZentaoStories(workspaceId),
           listZentaoBuilds(workspaceId),
         ])
         if (
@@ -136,6 +175,7 @@ export const useZentaoStore = defineStore('zentao', {
         }
         this.connection = connection
         this.bugs = bugs
+        this.stories = stories
         this.builds = builds
         if (
           this.selectedBugId &&
@@ -152,6 +192,7 @@ export const useZentaoStore = defineStore('zentao', {
         }
         this.connection = { ...EMPTY_CONNECTION }
         this.bugs = []
+        this.stories = []
         this.builds = []
         this.error =
           error instanceof Error ? error.message : '无法读取禅道数据'
@@ -222,6 +263,96 @@ export const useZentaoStore = defineStore('zentao', {
         workspaceId: this.workspaceId,
       })
     },
+    async pushBuild(buildId: number, bugIds: number[]) {
+      if (!this.workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const pushed = await pushZentaoBuild(
+        buildId,
+        this.workspaceId,
+        bugIds,
+      )
+      const build = this.builds.find((item) => item.id === buildId)
+      if (build) {
+        build.bugIds = [
+          ...new Set([
+            ...(build.bugIds ?? []),
+            ...pushed.remoteBugIds,
+          ]),
+        ]
+      }
+      const selectedBugIds = new Set(bugIds)
+      const resolvedAt = new Date().toISOString()
+      for (const bug of this.bugs) {
+        if (!selectedBugIds.has(bug.id)) continue
+        bug.platformStatus = 'verified_resolved'
+        bug.status = 'resolved'
+        bug.active = false
+        bug.assignedTo = bug.openedBy || this.connection.username
+        bug.resolvedBy = this.connection.username
+        bug.resolution = 'fixed'
+        bug.resolutionAt = resolvedAt
+      }
+      return pushed
+    },
+    async keepBuildBug(buildId: number, bugId: number) {
+      if (!this.workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const result = await keepZentaoBuildBug(
+        buildId,
+        bugId,
+        this.workspaceId,
+      )
+      const removedBuildIds = new Set(
+        result.removedRemoteBuildIds,
+      )
+      for (const build of this.builds) {
+        if (build.remoteId === result.remoteBuildId) {
+          build.bugIds = [
+            ...new Set([
+              ...(build.bugIds ?? []),
+              result.remoteBugId,
+            ]),
+          ]
+          continue
+        }
+        if (removedBuildIds.has(build.remoteId)) {
+          build.bugIds = (build.bugIds ?? []).filter(
+            (remoteId) => remoteId !== result.remoteBugId,
+          )
+        }
+      }
+      return result
+    },
+    async buildBugManualVerifications(buildId: number) {
+      if (!this.workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      return listZentaoBuildBugManualVerifications(
+        buildId,
+        this.workspaceId,
+      )
+    },
+    async markBuildBugManualVerificationPassed(
+      buildId: number,
+      bugId: number,
+    ): Promise<ZentaoBuildBugManualVerification> {
+      if (!this.workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      return markZentaoBuildBugManualVerificationPassed(
+        buildId,
+        bugId,
+        this.workspaceId,
+      )
+    },
+    async buildBugs(buildId: number) {
+      if (!this.workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      return listZentaoBuildBugs(buildId, this.workspaceId)
+    },
     async sync() {
       const workspaceId = this.workspaceId
       if (!workspaceId) return null
@@ -229,12 +360,14 @@ export const useZentaoStore = defineStore('zentao', {
       this.error = ''
       try {
         const result = await syncZentaoBugs(workspaceId)
-        const [bugs, builds] = await Promise.all([
+        const [bugs, stories, builds] = await Promise.all([
           listZentaoBugs(workspaceId),
+          listZentaoStories(workspaceId),
           listZentaoBuilds(workspaceId),
         ])
         if (this.workspaceId !== workspaceId) return result
         this.bugs = bugs
+        this.stories = stories
         this.builds = builds
         this.connection = {
           ...this.connection,
@@ -245,7 +378,7 @@ export const useZentaoStore = defineStore('zentao', {
       } catch (error) {
         if (this.workspaceId === workspaceId) {
           this.error =
-            error instanceof Error ? error.message : '同步禅道 Bug 失败'
+            error instanceof Error ? error.message : '同步禅道数据失败'
         }
         throw error
       } finally {
@@ -260,6 +393,11 @@ export const useZentaoStore = defineStore('zentao', {
     requestCodexPrefill(
       bugIds: number | number[],
       prompt: string,
+      bugs: ZentaoBug[] = [],
+      options: {
+        displayPrompt?: string
+        attachments?: CodexTaskAttachment[]
+      } = {},
     ) {
       const normalizedBugIds = [
         ...new Set(
@@ -272,7 +410,13 @@ export const useZentaoStore = defineStore('zentao', {
       this.codexPrefillRequest = {
         bugIds: normalizedBugIds,
         prompt,
+        displayPrompt: options.displayPrompt?.trim() || undefined,
+        bugs: bugs.filter((bug) =>
+          normalizedBugIds.includes(bug.id)),
         nonce: Date.now() + Math.random(),
+        attachments: (options.attachments ?? []).map(
+          (attachment) => ({ ...attachment }),
+        ),
       }
     },
     clearCodexPrefillRequest() {
@@ -283,8 +427,14 @@ export const useZentaoStore = defineStore('zentao', {
       runId: string,
       evidenceDirectory: string,
       environment: TestEnvironment,
-      username: string,
-      password: string,
+      options: {
+        cwd?: string
+        sessionId?: string
+        autoSend?: boolean
+        planTask?: ZentaoPlanTaskContext
+        bug?: ZentaoBug
+        deploymentHandledByCodex?: boolean
+      } = {},
     ) {
       this.selectedBugId = bugId
       this.codexTestPrefillRequest = {
@@ -292,8 +442,13 @@ export const useZentaoStore = defineStore('zentao', {
         runId,
         evidenceDirectory,
         environment,
-        username,
-        password,
+        cwd: options.cwd,
+        sessionId: options.sessionId,
+        autoSend: options.autoSend,
+        planTask: options.planTask,
+        bug: options.bug,
+        deploymentHandledByCodex:
+          options.deploymentHandledByCodex,
         nonce: Date.now() + Math.random(),
       }
     },
@@ -307,9 +462,7 @@ export const useZentaoStore = defineStore('zentao', {
         workspaceId,
       })
       if (this.workspaceId !== workspaceId) return updated
-      this.bugs = this.bugs.map((bug) =>
-        bug.id === updated.id ? updated : bug,
-      )
+      this.replaceBug(updated)
       return updated
     },
     async confirmBug(id: number) {
@@ -319,9 +472,7 @@ export const useZentaoStore = defineStore('zentao', {
       }
       const updated = await confirmZentaoBug(id, workspaceId)
       if (this.workspaceId !== workspaceId) return updated
-      this.bugs = this.bugs.map((bug) =>
-        bug.id === updated.id ? updated : bug,
-      )
+      this.replaceBug(updated)
       return updated
     },
     async resolveBugLocally(
@@ -340,9 +491,93 @@ export const useZentaoStore = defineStore('zentao', {
         },
       )
       if (this.workspaceId !== workspaceId) return updated
-      this.bugs = this.bugs.map((bug) =>
-        bug.id === updated.id ? updated : bug,
+      this.replaceBug(updated)
+      return updated
+    },
+    async markBugFixing(id: number) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await markZentaoBugFixing(id, workspaceId)
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
+      return updated
+    },
+    async completeBugFix(
+      id: number,
+      input: Omit<ZentaoLocalResolveInput, 'workspaceId'>,
+    ) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await completeZentaoBugFix(id, {
+        ...input,
+        workspaceId,
+      })
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
+      return updated
+    },
+    async publishBugSolution(id: number) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await publishZentaoBugSolution(id, workspaceId)
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
+      return updated
+    },
+    async markBugResolved(id: number) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await markZentaoBugResolved(id, workspaceId)
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
+      return updated
+    },
+    async recordBugVerification(
+      id: number,
+      status: Exclude<ZentaoVerificationStatus, 'none'>,
+    ) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await recordZentaoBugVerification(
+        id,
+        workspaceId,
+        status,
       )
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
+      return updated
+    },
+    async markBugNotBug(
+      id: number,
+      input: Omit<ZentaoNotBugInput, 'workspaceId'>,
+    ) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await markZentaoBugNotBug(id, {
+        ...input,
+        workspaceId,
+      })
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
+      return updated
+    },
+    async markBugManualRequired(id: number, reason: string) {
+      const workspaceId = this.workspaceId
+      if (!workspaceId) {
+        throw new Error('工作空间尚未初始化')
+      }
+      const updated = await markZentaoBugManualRequired(
+        id,
+        workspaceId,
+        reason,
+      )
+      if (this.workspaceId === workspaceId) this.replaceBug(updated)
       return updated
     },
     async deleteBug(id: number) {

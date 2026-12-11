@@ -2,6 +2,7 @@ package com.pydlove.workcove.mail.domain.port;
 
 import com.pydlove.workcove.mail.domain.model.MailConnectionSettings;
 import com.pydlove.workcove.mail.domain.model.MailExportedMessage;
+import com.pydlove.workcove.mail.domain.model.MailAttachmentContent;
 import com.pydlove.workcove.mail.domain.model.MailFolder;
 import com.pydlove.workcove.mail.domain.model.MailMessageDetail;
 import com.pydlove.workcove.mail.domain.model.MailMessagePage;
@@ -34,7 +35,15 @@ public interface MailGateway {
     MailMessageDetail message(
             MailConnectionSettings settings,
             String folderPath,
-            String uid);
+            String uid,
+            String messageId);
+
+    MailAttachmentContent attachment(
+            MailConnectionSettings settings,
+            String folderPath,
+            String uid,
+            String messageId,
+            int attachmentIndex);
 
     void reply(
             MailConnectionSettings settings,
@@ -65,10 +74,12 @@ public interface MailGateway {
             MailConnectionSettings settings,
             String folderPath,
             String uid,
+            String messageId,
             String targetFolderPath);
 
     MailExportedMessage export(
             MailConnectionSettings settings,
             String folderPath,
-            String uid);
+            String uid,
+            String messageId);
 }

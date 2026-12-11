@@ -33,3 +33,13 @@ test('keeps the user task when an MCP is selected', () => {
   ])
   assert.match(prompt, /更新能力集/)
 })
+
+test('requires browser MCP to auto-fill credentials from the vault', () => {
+  const prompt = promptWithBuiltinMcpContext('验证 Bug', [
+    'workcove_browser',
+  ])
+
+  assert.match(prompt, /browser_fill_credentials/)
+  assert.match(prompt, /密码库自动匹配/)
+  assert.match(prompt, /不要使用 browser_type 输入密码/)
+})

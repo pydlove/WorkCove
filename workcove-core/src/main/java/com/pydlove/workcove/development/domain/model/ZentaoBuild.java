@@ -1,6 +1,7 @@
 package com.pydlove.workcove.development.domain.model;
 
 import java.time.Instant;
+import java.util.List;
 
 public record ZentaoBuild(
         Long id,
@@ -18,6 +19,7 @@ public record ZentaoBuild(
         String buildDate,
         String description,
         String scmRevision,
+        List<String> bugIds,
         Instant lastSyncedAt,
         Instant createdAt,
         Instant updatedAt) {

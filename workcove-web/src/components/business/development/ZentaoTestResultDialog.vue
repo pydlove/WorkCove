@@ -28,6 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   syncNote: []
+  requestResolve: []
   openUrl: [
     payload: {
       url: string
@@ -61,6 +62,13 @@ const statusIcon = computed(() => {
   if (props.result.status === 'failed') return CircleX
   return CircleAlert
 })
+const canRequestResolve = computed(
+  () =>
+    props.result.status === 'passed' &&
+    props.bug.platformStatus === 'pending_verification' &&
+    props.bug.verificationStatus === 'passed' &&
+    Boolean(props.bug.verificationCommentAt),
+)
 const previewUrl = computed(() =>
   previewFilename.value ? evidenceUrl(previewFilename.value) : '',
 )
@@ -348,17 +356,26 @@ function handlePreviewError() {
     <template #footer>
       <UiButton
         v-if="result.status === 'passed'"
-        variant="primary"
+        :variant="canRequestResolve ? 'default' : 'primary'"
         size="lg"
         :loading="publishingNote"
         @click="emit('syncNote')"
       >
         <MessageSquareText v-if="!publishingNote" :size="14" />
         {{
-          result.zentaoNoteAt
+          bug.verificationCommentAt
             ? '重新同步测试说明'
             : '同步测试说明到禅道'
         }}
+      </UiButton>
+      <UiButton
+        v-if="canRequestResolve"
+        variant="primary"
+        size="lg"
+        @click="emit('requestResolve')"
+      >
+        <CircleCheck :size="14" />
+        标记为已完成
       </UiButton>
       <UiButton size="lg" @click="emit('close')">关闭</UiButton>
     </template>

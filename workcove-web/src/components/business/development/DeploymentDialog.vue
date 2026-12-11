@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  CircleAlert,
   CloudUpload,
   FileCode2,
   Server,
@@ -13,11 +14,13 @@ import UiDialog from '@/components/ui/UiDialog.vue'
 import UiFormField from '@/components/ui/UiFormField.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
+import UiTextarea from '@/components/ui/UiTextarea.vue'
 import type {
   DeploymentConfig,
   DeploymentInput,
 } from '@/types/deployment'
 import type { ManagedServer } from '@/types/managedServer'
+import { inferDeploymentProjectPaths } from '@/utils/deploymentScope'
 
 const MAX_SCRIPT_BYTES = 512 * 1024
 
@@ -38,9 +41,9 @@ const confirmingRemove = ref(false)
 const form = reactive({
   name: '',
   serverId: '',
-  remoteDirectory: '',
   scriptFilename: '',
   scriptContent: '',
+  projectPaths: '',
 })
 
 const selectedServer = computed(
@@ -60,6 +63,9 @@ const serverOptions = computed(() =>
 const scriptSize = computed(
   () => new Blob([form.scriptContent]).size,
 )
+const localBuildDeploy = computed(() =>
+  form.scriptContent.includes('# WORKCOVE_LOCAL_DEPLOY=1'),
+)
 
 const scriptSizeLabel = computed(() => {
   if (scriptSize.value < 1024) return `${scriptSize.value} B`
@@ -75,9 +81,15 @@ watch(
       deployment?.serverId === undefined
         ? ''
         : String(deployment.serverId)
-    form.remoteDirectory = deployment?.remoteDirectory ?? ''
     form.scriptFilename = deployment?.scriptFilename ?? ''
     form.scriptContent = deployment?.scriptContent ?? ''
+    form.projectPaths = (
+      deployment?.projectPaths?.length
+        ? deployment.projectPaths
+        : deployment
+          ? inferDeploymentProjectPaths(deployment)
+          : []
+    ).join('\n')
     errorMessage.value = ''
   },
   { immediate: true },
@@ -85,26 +97,38 @@ watch(
 
 function validate() {
   const name = form.name.trim()
-  const directory = form.remoteDirectory.trim()
   const filename = form.scriptFilename.trim()
   const bytes = new Blob([form.scriptContent]).size
 
   if (!name) return '请输入部署名称'
   if ([...name].length > 80) return '部署名称不能超过 80 个字符'
   if (!selectedServer.value) return '请选择部署服务器'
-  if (!directory.startsWith('/')) {
-    return '远程目录必须是以 / 开头的绝对路径'
-  }
-  if ([...directory].length > 512) return '远程目录过长'
   if (!filename) return '请上传或填写脚本文件名'
   if ([...filename].length > 255) return '脚本文件名过长'
   if (filename.includes('/') || filename.includes('\\')) {
     return '脚本文件名不能包含路径'
   }
   if (!form.scriptContent.trim()) return '请上传或填写部署脚本'
+  if (!localBuildDeploy.value) {
+    return [
+      '当前脚本缺少固定标记 # WORKCOVE_LOCAL_DEPLOY=1，',
+      '平台不会把它作为本地发布脚本执行。',
+      '请在脚本前部添加该标记，并确保脚本使用绝对项目目录和发布目录。',
+    ].join('')
+  }
   if (bytes > MAX_SCRIPT_BYTES) return '部署脚本不能超过 512 KB'
   if (form.scriptContent.includes('\0')) {
     return '部署脚本包含无效字符'
+  }
+  const projectPaths = form.projectPaths
+    .split(/[\n,;]+/)
+    .map((projectPath) => projectPath.trim())
+    .filter(Boolean)
+  if (projectPaths.length > 20) {
+    return '代码触发路径不能超过 20 个'
+  }
+  if (projectPaths.some((projectPath) => projectPath.length > 1000)) {
+    return '单个代码触发路径不能超过 1000 个字符'
   }
   return ''
 }
@@ -118,9 +142,13 @@ function submit() {
     name: form.name.trim(),
     serverId: selectedServer.value.id,
     serverName: selectedServer.value.name,
-    remoteDirectory: form.remoteDirectory.trim(),
+    remoteDirectory: '',
     scriptFilename: form.scriptFilename.trim(),
     scriptContent: form.scriptContent,
+    projectPaths: form.projectPaths
+      .split(/[\n,;]+/)
+      .map((projectPath) => projectPath.trim())
+      .filter(Boolean),
   })
 }
 
@@ -144,6 +172,14 @@ async function handleScriptFile(event: Event) {
     }
     form.scriptFilename = file.name
     form.scriptContent = content
+    if (!form.projectPaths.trim()) {
+      form.projectPaths = inferDeploymentProjectPaths({
+        name: form.name,
+        scriptFilename: file.name,
+        scriptContent: content,
+        projectPaths: [],
+      }).join('\n')
+    }
     if (!form.name.trim()) {
       form.name = file.name.replace(/\.[^.]+$/, '') || '新建部署'
     }
@@ -168,7 +204,7 @@ function confirmRemoveDeployment() {
 <template>
   <UiDialog
     :title="deployment ? '编辑部署' : '新建部署'"
-    description="选择服务器并上传要执行的部署脚本。"
+    description="选择服务器并上传部署脚本，目标目录由脚本内部固定。"
     size="wide"
     initial-focus="#deployment-name"
     :suspended="confirmingRemove"
@@ -220,26 +256,22 @@ function confirmRemoveDeployment() {
         </UiFormField>
 
         <UiFormField
-          label="远程目录"
-          control-id="deployment-directory"
-          hint="脚本会在这个绝对路径下执行，例如 /opt/workcove"
+          label="代码触发路径"
           layout="dialog"
-          required
+          hint="计划模式只在匹配路径有代码改动时执行；每行一个，支持 * 通配符。留空时自动从脚本识别。"
         >
-          <UiInput
-            id="deployment-directory"
-            v-model="form.remoteDirectory"
-            size="lg"
-            maxlength="512"
-            placeholder="/opt/workcove"
-            spellcheck="false"
+          <UiTextarea
+            v-model="form.projectPaths"
+            :rows="3"
+            placeholder="例如：server/apps/aisg 或 /Users/me/project"
+            aria-label="部署代码触发路径"
           />
         </UiFormField>
 
         <UiFormField
           label="部署脚本"
           layout="dialog"
-          hint="可选择任意文本文件，脚本最大 512 KB"
+          hint="脚本必须包含 # WORKCOVE_LOCAL_DEPLOY=1，并使用绝对项目和发布目录；最大 512 KB"
           required
         >
           <div class="deployment-script">
@@ -278,12 +310,18 @@ function confirmRemoveDeployment() {
             />
           </div>
         </UiFormField>
-
-        <p v-if="errorMessage" class="deployment-form__error" role="alert">
-          {{ errorMessage }}
-        </p>
       </div>
     </form>
+
+    <p
+      v-if="errorMessage"
+      class="deployment-form__error deployment-form__error--visible"
+      role="alert"
+      aria-live="assertive"
+    >
+      <CircleAlert :size="14" aria-hidden="true" />
+      <span>{{ errorMessage }}</span>
+    </p>
 
     <template #footer>
       <div class="deployment-form__actions">
@@ -426,10 +464,32 @@ function confirmRemoveDeployment() {
 }
 
 .deployment-form__error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
   margin: 0;
   color: var(--system-red);
   font-size: var(--font-caption);
   line-height: var(--line-caption);
+}
+
+.deployment-form__error > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.deployment-form__error--visible {
+  padding: var(--space-2) var(--space-5);
+  background: color-mix(
+    in srgb,
+    var(--system-red) 7%,
+    transparent
+  );
+  border-top: 1px solid color-mix(
+    in srgb,
+    var(--system-red) 16%,
+    transparent
+  );
 }
 
 .deployment-form__actions {

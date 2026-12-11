@@ -22,6 +22,19 @@ function websiteOrigin(value) {
   }
 }
 
+function credentialOrigins(entry) {
+  const urls = Array.isArray(entry?.urls)
+    ? entry.urls
+    : []
+  return [
+    ...new Set(
+      [...urls, entry?.url]
+        .map(websiteOrigin)
+        .filter(Boolean),
+    ),
+  ]
+}
+
 function selectWebsite(websites, preferredName = '') {
   const list = Array.isArray(websites) ? websites : []
   const preferred = normalizedName(preferredName)
@@ -77,7 +90,7 @@ function selectCredential(entries, website, preferredName = '') {
 
   const origin = websiteOrigin(website?.url)
   const originMatches = origin
-    ? list.filter((entry) => websiteOrigin(entry?.url) === origin)
+    ? list.filter((entry) => credentialOrigins(entry).includes(origin))
     : []
   if (originMatches.length === 1) return originMatches[0]
   if (originMatches.length > 1) {

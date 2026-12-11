@@ -6,6 +6,8 @@ import com.pydlove.workcove.development.interfaces.dto.GitCommitResponse;
 import com.pydlove.workcove.development.interfaces.dto.GitFileContentRequest;
 import com.pydlove.workcove.development.interfaces.dto.GitFileContentResponse;
 import com.pydlove.workcove.development.interfaces.dto.GitRepositoryAuthorLogRequest;
+import com.pydlove.workcove.development.interfaces.dto.GitRepositoryDiscoveryRequest;
+import com.pydlove.workcove.development.interfaces.dto.GitRepositoryDiscoveryResponse;
 import com.pydlove.workcove.development.interfaces.dto.GitRepositoryInspectRequest;
 import com.pydlove.workcove.development.interfaces.dto.GitRepositoryLogRequest;
 import com.pydlove.workcove.development.interfaces.dto.GitRepositoryOperationRequest;
@@ -57,6 +59,20 @@ public class GitRepositoryController {
         }
         return GitRepositoryStatusResponse.from(
                 gitRepositoryService.inspect(payload.path()));
+    }
+
+    @PostMapping("/discover")
+    public List<GitRepositoryDiscoveryResponse> discover(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @RequestBody GitRepositoryDiscoveryRequest payload,
+            HttpServletRequest request) {
+        authorize(action, request);
+        return gitRepositoryService.discover(
+                        payload.path(),
+                        payload.query()).stream()
+                .map(GitRepositoryDiscoveryResponse::from)
+                .toList();
     }
 
     @PostMapping("/branches")

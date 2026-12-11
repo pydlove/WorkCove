@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,6 +42,7 @@ public class VaultService {
     private static final String PURPOSE_AUTHENTICATION = "authentication";
     private static final Duration CHALLENGE_TTL = Duration.ofMinutes(2);
     private static final int CHALLENGE_BYTES = 32;
+    private static final int MAX_ENTRY_URLS = 20;
     private static final Set<Integer> ALLOWED_UNLOCK_MINUTES =
             Set.of(5, 15, 30, 60, 120, 240);
 
@@ -308,7 +310,7 @@ public class VaultService {
         Objects.requireNonNull(input, "密码条目");
         String name = required(input.name(), "条目名称", 100);
         String username = optional(input.username(), "用户名", 255);
-        String url = optional(input.url(), "网址", 2048);
+        List<String> urls = normalizeUrls(input.urls());
         String category = optional(
                 input.category(),
                 "分类",
@@ -350,7 +352,7 @@ public class VaultService {
                 name,
                 username,
                 ciphertext,
-                url,
+                urls,
                 category,
                 notes,
                 existing == null ? now : existing.createdAt(),
@@ -386,7 +388,7 @@ public class VaultService {
                 entry.name(),
                 entry.username(),
                 entry.passwordCiphertext(),
-                entry.url(),
+                entry.urls(),
                 entry.category(),
                 entry.notes(),
                 now,
@@ -756,6 +758,19 @@ public class VaultService {
         return normalized;
     }
 
+    private static List<String> normalizeUrls(List<String> values) {
+        if (values == null || values.isEmpty()) return List.of();
+        LinkedHashSet<String> urls = new LinkedHashSet<>();
+        for (String value : values) {
+            String url = optional(value, "网址", 2048);
+            if (!url.isEmpty()) urls.add(url);
+        }
+        if (urls.size() > MAX_ENTRY_URLS) {
+            throw new DomainException("一个密码条目最多关联 20 个网址");
+        }
+        return List.copyOf(urls);
+    }
+
     public record UnlockGrant(
             String rawToken,
             Instant expiresAt) {
@@ -771,7 +786,7 @@ public class VaultService {
             String name,
             String username,
             String password,
-            String url,
+            List<String> urls,
             String category,
             String notes) {
     }
@@ -797,17 +812,20 @@ public class VaultService {
             String name,
             String username,
             String url,
+            List<String> urls,
             String category,
             String notes,
             Instant updatedAt) {
 
         static VaultEntryView from(VaultEntry entry) {
+            List<String> urls = entry.urls();
             return new VaultEntryView(
                     entry.id(),
                     entry.workspaceId(),
                     entry.name(),
                     entry.username(),
-                    entry.url(),
+                    urls.isEmpty() ? "" : urls.get(0),
+                    urls,
                     entry.category(),
                     entry.notes(),
                     entry.updatedAt());

@@ -6,12 +6,12 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  CircleStop,
   Clock3,
   EyeOff,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
-  LoaderCircle,
   MessageSquareText,
   Plus,
   RefreshCw,
@@ -26,6 +26,7 @@ import {
   watch,
 } from 'vue'
 
+import { interruptCodexTurn } from '@/api/codex'
 import CodeReviewStartDialog, {
   type CodeReviewStartPayload,
 } from '@/components/business/development/CodeReviewStartDialog.vue'
@@ -44,11 +45,14 @@ import type {
   CodeReviewRecord,
   CodeReviewStatus,
 } from '@/types/codeReview'
-import type { CodexTask } from '@/types/codex'
+import type {
+  CodexSession,
+  CodexTask,
+} from '@/types/codex'
 import {
   codeReviewPrompt,
+  codeReviewPatchFromTask,
   codeReviewRepairPrompt,
-  parseCodeReviewResult,
 } from '@/utils/codeReview'
 
 type ReviewFilter = 'attention' | 'passed' | 'issues' | 'all'
@@ -75,6 +79,8 @@ const previousForStart = ref<CodeReviewRecord | null>(null)
 const manualNote = ref('')
 const showAllFindings = ref(false)
 const syncingTaskUpdates = ref(false)
+const stoppingReviewIds = ref<Set<string>>(new Set())
+const stoppingAllReviews = ref(false)
 const filePreview = ref<{
   repositoryPath: string
   revision: string
@@ -104,9 +110,13 @@ const workspaceRepositories = computed(() =>
 
 const counts = computed(() => ({
   attention: workspaceReviews.value.filter((record) =>
-    ['reviewing', 'pending_manual', 'failed', 'repair_completed'].includes(
-      record.status,
-    ),
+    [
+      'reviewing',
+      'pending_manual',
+      'failed',
+      'stopped',
+      'repair_completed',
+    ].includes(record.status),
   ).length,
   passed: workspaceReviews.value.filter(
     (record) => record.status === 'passed',
@@ -130,11 +140,19 @@ const filteredReviews = computed(() => {
     )
   }
   return workspaceReviews.value.filter((record) =>
-    ['reviewing', 'pending_manual', 'failed', 'repair_completed'].includes(
-      record.status,
-    ),
+    [
+      'reviewing',
+      'pending_manual',
+      'failed',
+      'stopped',
+      'repair_completed',
+    ].includes(record.status),
   )
 })
+
+const stoppableReviews = computed(() =>
+  workspaceReviews.value.filter(canStopReview),
+)
 
 const selectedReview = computed(() => {
   const record = reviews.recordById(selectedId.value)
@@ -326,7 +344,7 @@ async function syncReviewTasks() {
       ) {
         Object.assign(
           patch,
-          reviewPatchFromTask(record, initial.task),
+          codeReviewPatchFromTask(record, initial.task),
         )
       }
       if (
@@ -356,48 +374,6 @@ async function syncReviewTasks() {
     }
   } finally {
     syncingTaskUpdates.value = false
-  }
-}
-
-function reviewPatchFromTask(
-  record: CodeReviewRecord,
-  task: CodexTask,
-): Partial<CodeReviewRecord> {
-  if (task.status !== 'completed') {
-    return {
-      status: 'failed',
-      summary:
-        task.error ||
-        'Codex 初审未完成，请查看会话记录后重试。',
-      reviewedAt:
-        task.completedAt ?? new Date().toISOString(),
-    }
-  }
-  const parsed = parseCodeReviewResult(
-    task.response,
-    record.changedFiles ?? [],
-  )
-  if (!parsed) {
-    return {
-      status: 'pending_manual',
-      summary:
-        'Codex 初审结果无法解析，已转人工处理，不会自动通过。',
-      rawResult: task.response.slice(0, 120_000),
-      reviewedAt:
-        task.completedAt ?? new Date().toISOString(),
-    }
-  }
-  return {
-    status:
-      parsed.verdict === 'manual'
-        ? 'pending_manual'
-        : 'passed',
-    summary: parsed.summary,
-    findings: parsed.findings,
-    rawResult: task.response.slice(0, 120_000),
-    reviewedAt:
-      task.completedAt ?? new Date().toISOString(),
-    iteration: record.iteration,
   }
 }
 
@@ -499,6 +475,146 @@ function openReviewSession(record: CodeReviewRecord) {
   emit('openCodex', sessionId || undefined)
 }
 
+interface ReviewTaskEntry {
+  session: CodexSession
+  task: CodexTask
+}
+
+function canStopReview(record: CodeReviewRecord) {
+  return (
+    record.status === 'reviewing' ||
+    record.status === 'repairing'
+  )
+}
+
+function reviewTaskEntry(
+  record: CodeReviewRecord,
+): ReviewTaskEntry | null {
+  const repairMode = record.status === 'repairing'
+  const preferredMode = repairMode ? 'repair' : 'initial'
+  const preferredTaskId = repairMode
+    ? record.repairTaskId
+    : record.codexTaskId
+  const entries = codex.sessions.flatMap((session) =>
+    session.tasks.map((task) => ({ session, task })),
+  )
+  const direct = preferredTaskId
+    ? entries.find((entry) => entry.task.id === preferredTaskId)
+    : null
+  if (direct) return direct
+
+  return (
+    entries
+      .filter(
+        (entry) =>
+          entry.task.codeReviewId === record.id &&
+          entry.task.codeReviewMode === preferredMode,
+      )
+      .sort(
+        (left, right) =>
+          new Date(right.task.startedAt).getTime() -
+          new Date(left.task.startedAt).getTime(),
+      )[0] ?? null
+  )
+}
+
+function markReviewTaskStopped(
+  entry: ReviewTaskEntry,
+  message: string,
+) {
+  const { session, task } = entry
+  if (!['queued', 'running'].includes(task.status)) return
+  const completedAt = new Date().toISOString()
+  task.status = 'interrupted'
+  task.completedAt = completedAt
+  task.lastActivityAt = completedAt
+  task.durationMs = Math.max(
+    0,
+    new Date(completedAt).getTime() -
+      new Date(task.startedAt).getTime(),
+  )
+  task.responseStreaming = false
+  task.error = message
+  if (session.activeTaskId === task.id) {
+    session.activeTaskId = ''
+  }
+  if (!session.tasks.some((item) => item.status === 'running')) {
+    session.status = 'idle'
+  }
+  codex.touchSession(session)
+  codex.persist()
+}
+
+async function stopReview(record: CodeReviewRecord) {
+  if (
+    !canStopReview(record) ||
+    stoppingReviewIds.value.has(record.id)
+  ) {
+    return
+  }
+  stoppingReviewIds.value = new Set([
+    ...stoppingReviewIds.value,
+    record.id,
+  ])
+  const modeLabel =
+    record.status === 'repairing' ? 'Codex 修复' : 'Codex 初审'
+  const entry = reviewTaskEntry(record)
+  let summary = `${modeLabel}已手动停止。`
+  try {
+    codex.cancelCodeReviewPrefill(record.id)
+    if (entry && !['queued', 'running'].includes(entry.task.status)) {
+      const patch = codeReviewPatchFromTask(record, entry.task)
+      reviews.update(record.id, patch)
+      emit('notify', `${modeLabel}任务已结束，状态已同步`)
+      return
+    }
+    if (
+      entry?.task.status === 'running' &&
+      entry.session.threadId &&
+      entry.task.turnId
+    ) {
+      const result = await interruptCodexTurn(
+        entry.session.threadId,
+        entry.task.turnId,
+      )
+      if (result.forced) {
+        summary = `${modeLabel}未能正常响应停止请求，已结束服务进程并停止任务。`
+      }
+    }
+    if (entry) markReviewTaskStopped(entry, summary)
+    reviews.update(record.id, {
+      status: 'stopped',
+      summary,
+      reviewedAt: new Date().toISOString(),
+    })
+    emit('notify', `${modeLabel}已停止`)
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error
+        ? `停止失败：${error.message}`
+        : `${modeLabel}停止失败`,
+    )
+  } finally {
+    const next = new Set(stoppingReviewIds.value)
+    next.delete(record.id)
+    stoppingReviewIds.value = next
+  }
+}
+
+async function stopAllReviews() {
+  if (stoppingAllReviews.value) return
+  stoppingAllReviews.value = true
+  const records = [...stoppableReviews.value]
+  try {
+    for (const record of records) {
+      await stopReview(record)
+    }
+  } finally {
+    stoppingAllReviews.value = false
+  }
+}
+
 function statusLabel(status: CodeReviewStatus) {
   const labels: Record<CodeReviewStatus, string> = {
     reviewing: 'Codex 初审中',
@@ -506,6 +622,7 @@ function statusLabel(status: CodeReviewStatus) {
     passed: '初审通过',
     issues: '已标记问题',
     failed: '初审失败',
+    stopped: '已停止',
     repairing: 'Codex 修改中',
     repair_completed: '修改完成，待复审',
   }
@@ -514,13 +631,14 @@ function statusLabel(status: CodeReviewStatus) {
 
 function statusIcon(status: CodeReviewStatus) {
   if (status === 'reviewing' || status === 'repairing') {
-    return LoaderCircle
+    return UiFidgetSpinner
   }
   if (status === 'passed') return CircleCheck
   if (status === 'pending_manual' || status === 'repair_completed') {
     return UserRoundCheck
   }
   if (status === 'failed') return CircleAlert
+  if (status === 'stopped') return CircleStop
   return Wrench
 }
 
@@ -563,6 +681,10 @@ function formatTime(value: string | null) {
     hour12: false,
   }).format(new Date(value))
 }
+
+function shortCommit(value: string | null | undefined) {
+  return value ? value.slice(0, 8) : '未知'
+}
 </script>
 
 <template>
@@ -598,14 +720,26 @@ function formatTime(value: string | null) {
         {{ filterLabel(item) }}
         <span>{{ counts[item] }}</span>
       </button>
-      <UiButton
-        size="sm"
-        variant="ghost"
-        title="刷新 Codex 初审和修复结果"
-        @click="syncReviewTasks"
-      >
-        <RefreshCw :size="13" />
-      </UiButton>
+      <div class="code-review-tabs__actions">
+        <UiButton
+          v-if="stoppableReviews.length > 0"
+          size="sm"
+          variant="danger-ghost"
+          :loading="stoppingAllReviews"
+          @click="stopAllReviews"
+        >
+          <CircleStop :size="13" />
+          停止全部
+        </UiButton>
+        <UiButton
+          size="sm"
+          variant="ghost"
+          title="刷新 Codex 初审和修复结果"
+          @click="syncReviewTasks"
+        >
+          <RefreshCw :size="13" />
+        </UiButton>
+      </div>
     </nav>
 
     <div v-if="workspaceReviews.length === 0" class="code-review-empty">
@@ -629,39 +763,63 @@ function formatTime(value: string | null) {
 
     <div v-else class="code-review-layout">
       <aside class="code-review-records" aria-label="代码评审记录">
-        <button
+        <div
           v-for="record in filteredReviews"
           :key="record.id"
           class="code-review-row"
           :class="{
             'code-review-row--active': selectedId === record.id,
           }"
-          type="button"
-          @click="selectedId = record.id"
         >
-          <span
-            class="code-review-row__status"
-            :class="`code-review-row__status--${record.status}`"
+          <button
+            class="code-review-row__select"
+            type="button"
+            @click="selectedId = record.id"
           >
-            <component :is="statusIcon(record.status)" :size="15" />
-          </span>
-          <span class="code-review-row__copy">
-            <strong>{{ record.repositoryName }}</strong>
-            <small>
-              <GitBranch :size="11" />
-              {{ record.branchLabel }}
-              <template v-if="record.branchAuthor">
-                · {{ record.branchAuthor }}
-              </template>
-              <span>· 第 {{ record.iteration }} 次</span>
-            </small>
-            <span>
-              {{ statusLabel(record.status) }}
-              · {{ formatTime(record.updatedAt) }}
+            <span
+              class="code-review-row__status"
+              :class="`code-review-row__status--${record.status}`"
+            >
+              <component :is="statusIcon(record.status)" :size="15" />
             </span>
-          </span>
-          <ChevronRight :size="14" />
-        </button>
+            <span class="code-review-row__copy">
+              <strong>{{ record.repositoryName }}</strong>
+              <span
+                v-if="record.origin === 'zentao-plan'"
+                class="code-review-origin-badge"
+              >
+                禅道计划<template v-if="record.zentaoBugRemoteId">
+                  · Bug #{{ record.zentaoBugRemoteId }}
+                </template>
+              </span>
+              <small>
+                <GitBranch :size="11" />
+                {{ record.branchLabel }}
+                <template v-if="record.branchAuthor">
+                  · {{ record.branchAuthor }}
+                </template>
+                <span>· 第 {{ record.iteration }} 次</span>
+              </small>
+              <span>
+                {{ statusLabel(record.status) }}
+                · {{ formatTime(record.updatedAt) }}
+              </span>
+            </span>
+            <ChevronRight :size="14" />
+          </button>
+          <UiButton
+            v-if="canStopReview(record)"
+            class="code-review-row__stop"
+            size="sm"
+            variant="danger-ghost"
+            :loading="stoppingReviewIds.has(record.id)"
+            :title="`停止${record.repositoryName}的评审任务`"
+            :aria-label="`停止${record.repositoryName}的评审任务`"
+            @click="stopReview(record)"
+          >
+            <CircleStop :size="13" />
+          </UiButton>
+        </div>
         <div v-if="filteredReviews.length === 0" class="code-review-list-empty">
           当前分类没有评审记录
         </div>
@@ -684,16 +842,46 @@ function formatTime(value: string | null) {
               {{ selectedReview.repositoryName }}
               <code>{{ selectedReview.branchLabel }}</code>
             </h3>
+            <span
+              v-if="selectedReview.origin === 'zentao-plan'"
+              class="code-review-origin-badge"
+            >
+              计划模式自动评审<template
+                v-if="selectedReview.zentaoBugRemoteId"
+              >
+                · Bug #{{ selectedReview.zentaoBugRemoteId }}
+              </template>
+            </span>
             <p>
-              对比 {{ selectedReview.baseBranch }}
+              {{
+                selectedReview.origin === 'zentao-plan'
+                  ? '本次计划提交'
+                  : `对比 ${selectedReview.baseBranch}`
+              }}
               <template v-if="selectedReview.branchAuthor">
                 · 提交者 {{ selectedReview.branchAuthor }}
               </template>
               · 第 {{ selectedReview.iteration }} 次评审
               · {{ reviewRangeLabel(selectedReview) }}
             </p>
+            <p class="code-review-detail__commits">
+              评审提交
+              <code>{{ shortCommit(selectedReview.fromCommit) }}</code>
+              <span>至</span>
+              <code>{{ shortCommit(selectedReview.headCommit) }}</code>
+            </p>
           </div>
           <div class="code-review-detail__actions">
+            <UiButton
+              v-if="canStopReview(selectedReview)"
+              size="sm"
+              variant="danger-ghost"
+              :loading="stoppingReviewIds.has(selectedReview.id)"
+              @click="stopReview(selectedReview)"
+            >
+              <CircleStop :size="13" />
+              停止
+            </UiButton>
             <UiButton
               v-if="
                 selectedReview.codexTaskId ||
@@ -707,9 +895,12 @@ function formatTime(value: string | null) {
             </UiButton>
             <UiButton
               v-if="
-                ['issues', 'passed', 'repair_completed'].includes(
-                  selectedReview.status,
-                )
+                [
+                  'issues',
+                  'passed',
+                  'stopped',
+                  'repair_completed',
+                ].includes(selectedReview.status)
               "
               size="sm"
               @click="openStart(selectedReview)"
@@ -720,6 +911,7 @@ function formatTime(value: string | null) {
           </div>
         </header>
 
+        <div class="code-review-detail__body">
         <section class="code-review-metrics">
           <div>
             <span><GitCommitHorizontal :size="13" /> 提交</span>
@@ -874,6 +1066,7 @@ function formatTime(value: string | null) {
             </UiButton>
           </div>
         </section>
+        </div>
 
         <footer class="code-review-detail__footer">
           <UiButton
@@ -943,6 +1136,7 @@ function formatTime(value: string | null) {
   flex-direction: column;
   gap: var(--space-4);
   padding: var(--space-5) var(--space-6);
+  overflow: hidden;
 }
 
 .code-review-header {
@@ -1007,7 +1201,10 @@ function formatTime(value: string | null) {
   border-radius: var(--radius-badge);
 }
 
-.code-review-tabs > .ui-button {
+.code-review-tabs__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   margin-left: auto;
 }
 
@@ -1015,7 +1212,7 @@ function formatTime(value: string | null) {
   display: grid;
   min-height: 0;
   flex: 1;
-  grid-template-columns: minmax(230px, 0.7fr) minmax(0, 2fr);
+  grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
   gap: var(--space-4);
 }
 
@@ -1028,16 +1225,11 @@ function formatTime(value: string | null) {
 }
 
 .code-review-row {
-  display: grid;
+  display: flex;
   width: 100%;
   min-width: 0;
-  grid-template-columns: 28px minmax(0, 1fr) 14px;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-3);
   color: var(--text-subtle);
-  text-align: left;
-  background: transparent;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -1049,8 +1241,30 @@ function formatTime(value: string | null) {
   background: var(--hover-bg);
 }
 
+.code-review-row__select {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: 28px minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  color: inherit;
+  text-align: left;
+  background: transparent;
+}
+
+.code-review-row__select:focus-visible {
+  outline: 2px solid var(--system-blue);
+  outline-offset: -2px;
+}
+
 .code-review-row--active {
   background: var(--selection-bg);
+}
+
+.code-review-row__stop {
+  margin-right: var(--space-2);
 }
 
 .code-review-row__status {
@@ -1075,6 +1289,10 @@ function formatTime(value: string | null) {
 .code-review-row__status--issues,
 .code-review-row__status--failed {
   color: var(--system-red);
+}
+
+.code-review-row__status--stopped {
+  color: var(--text-muted);
 }
 
 .code-review-row__copy {
@@ -1111,6 +1329,17 @@ function formatTime(value: string | null) {
   font-size: var(--font-caption);
 }
 
+.code-review-origin-badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  padding: 2px 6px;
+  color: var(--system-blue);
+  font-size: var(--font-caption);
+  background: var(--accent-soft);
+  border-radius: var(--radius-badge);
+}
+
 .code-review-list-empty {
   padding: var(--space-5);
   color: var(--text-subtle);
@@ -1119,9 +1348,11 @@ function formatTime(value: string | null) {
 }
 
 .code-review-detail {
+  display: flex;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--canvas-raised);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-panel);
@@ -1129,11 +1360,19 @@ function formatTime(value: string | null) {
 
 .code-review-detail__header {
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-4);
   padding: var(--space-4);
   border-bottom: 1px solid var(--line-soft);
+}
+
+.code-review-detail__body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .code-review-detail__header h3 {
@@ -1163,6 +1402,22 @@ function formatTime(value: string | null) {
   font-size: var(--font-caption);
 }
 
+.code-review-detail__header .code-review-detail__commits {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.code-review-detail__commits code {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+}
+
+.code-review-detail__commits span {
+  color: var(--text-subtle);
+}
+
 .code-review-status {
   display: inline-flex;
   align-items: center;
@@ -1181,6 +1436,10 @@ function formatTime(value: string | null) {
 .code-review-status--issues,
 .code-review-status--failed {
   color: var(--system-red);
+}
+
+.code-review-status--stopped {
+  color: var(--text-muted);
 }
 
 .code-review-status--pending_manual,
@@ -1441,11 +1700,14 @@ function formatTime(value: string | null) {
 
 .code-review-detail__footer {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
+  background: var(--canvas-raised);
   border-top: 1px solid var(--line-soft);
+  box-shadow: 0 -8px 20px rgb(0 0 0 / 4%);
 }
 
 .code-review-empty {
@@ -1488,11 +1750,21 @@ function formatTime(value: string | null) {
   }
 
   .code-review-layout {
+    display: flex;
+    overflow-y: auto;
+    flex-direction: column;
     grid-template-columns: 1fr;
   }
 
   .code-review-records {
+    flex: 0 0 auto;
     max-height: 250px;
+  }
+
+  .code-review-detail {
+    flex: 0 0 auto;
+    min-height: 560px;
+    overflow: hidden;
   }
 
   .code-review-detail__header {
@@ -1513,6 +1785,8 @@ function formatTime(value: string | null) {
 
   .code-review-detail__footer {
     align-items: stretch;
+    position: sticky;
+    bottom: 0;
     flex-direction: column;
   }
 }

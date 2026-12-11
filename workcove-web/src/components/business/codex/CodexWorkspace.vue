@@ -3,6 +3,7 @@ import {
   AppWindow,
   Archive,
   ArrowDown,
+  ArrowUpRight,
   ArrowUp,
   Bot,
   Bug,
@@ -13,6 +14,7 @@ import {
   CircleAlert,
   CircleX,
   Clock3,
+  Copy,
   CornerDownRight,
   Database,
   Eye,
@@ -28,7 +30,6 @@ import {
   GripVertical,
   Images,
   ListChecks,
-  LoaderCircle,
   NotebookPen,
   ListX,
   PackageCheck,
@@ -39,6 +40,7 @@ import {
   Pin,
   Plus,
   Rocket,
+  RotateCcw,
   ScanSearch,
   Search,
   Server,
@@ -63,6 +65,7 @@ import {
 
 import {
   chooseCodexDirectory,
+  getCodexAttachmentPreview,
   getCodexStatus,
   interruptCodexTurn,
   listCodexModels,
@@ -73,10 +76,12 @@ import {
   startCodexTurn,
   subscribeCodexEvents,
   uploadCodexAttachment,
+  type AgentEngineId,
   type CodexModelInfo,
   type CodexSandboxMode,
   type CodexGatewayEvent,
 } from '@/api/codex'
+import { ApiError } from '@/api/http'
 import { listZentaoTestEvidence } from '@/api/zentao'
 import clickhouseIcon from '@/assets/integrations/clickhouse.svg'
 import mysqlIcon from '@/assets/integrations/mysql.svg'
@@ -93,6 +98,7 @@ import { useWorkNoteStore } from '@/stores/useWorkNoteStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
 import { useZentaoStore } from '@/stores/useZentaoStore'
 import { useZentaoTestStore } from '@/stores/useZentaoTestStore'
+import ArchivedCodexDialog from '@/components/business/codex/ArchivedCodexDialog.vue'
 import ZentaoTestResultDialog from '@/components/business/development/ZentaoTestResultDialog.vue'
 import TokenUsageCharts from '@/components/business/workbench/TokenUsageCharts.vue'
 import ShortcutVisual from '@/components/business/workbench/ShortcutVisual.vue'
@@ -110,16 +116,31 @@ import UiTextarea from '@/components/ui/UiTextarea.vue'
 import { usePagination } from '@/composables/usePagination'
 import { loadTokenUsage } from '@/services/tokenUsage'
 import {
+  decorateCodeReviewResultMarkdown,
+  decorateStructuredMarkdown,
+  prepareCodeReviewResultMarkdown,
+} from '@/utils/codexMessageHighlights'
+import {
   BUILTIN_MCP_CATALOG,
   promptWithBuiltinMcpContext,
   selectedBuiltinMcpDefinitions,
   type BuiltinMcpId,
 } from '@/services/builtinMcp'
+import { zentaoBugStatusMeta } from '@/utils/zentaoBugWorkflow'
 import {
   loadPreferredCodexDirectory,
   savePreferredCodexDirectory,
 } from '@/services/localCodexSessions'
+import {
+  loadCodexProjectOrder,
+  saveCodexProjectOrder,
+  type CodexProjectOrderByWorkspace,
+} from '@/services/localCodexProjectOrder'
 import { shortcutIconUrls } from '@/services/localShortcuts'
+import {
+  workTaskDisplayText,
+  workTaskListSummary,
+} from '@/services/userTasks'
 import {
   shouldAutoRepairZentaoTest,
   zentaoTestRepairPrompt,
@@ -131,12 +152,31 @@ import {
 } from '@/services/zentaoTestComment'
 import { extractZentaoResolution } from '@/utils/zentaoResolution'
 import { extractZentaoTestResult } from '@/utils/zentaoTestResult'
-import { redactTestEnvironmentCredentials } from '@/utils/testEnvironment'
+import { parseCodeReviewResult } from '@/utils/codeReview'
+import {
+  reusableZentaoBugSessionId,
+  zentaoPlanProjectReferenceLines,
+} from '@/utils/zentaoPlan'
 import {
   applyCodexGitBranchPolicy,
   validateCodexDevelopmentBranchName,
 } from '@/utils/codexGitPolicy'
-import { buildCodexCommitPrompt } from '@/utils/codexCommitPrompt'
+import { buildCodexBatchCommitPrompt } from '@/utils/codexCommitPrompt'
+import { codexTaskDisplayText } from '@/utils/codexTaskDisplay'
+import { splitCodexBugReferences } from '@/utils/codexBugLinks'
+import { codexTaskResources } from '@/utils/codexTaskResources'
+import {
+  codexProjectDisplayName,
+  orderCodexProjectGroups,
+  reorderCodexProjectKeys,
+} from '@/utils/codexProjects'
+import {
+  CODEX_ACTIVE_STALL_MS,
+  CODEX_START_STALL_MS,
+  codexTaskStallReason,
+} from '@/utils/codexStall'
+import { highlightDiffLines } from '@/utils/codeHighlight'
+import { normalizeTextUrl } from '@/utils/textUrls'
 import type {
   CodexAccessMode,
   CodexActivity,
@@ -146,10 +186,14 @@ import type {
   CodexSession,
   CodexTask,
   CodexTaskAttachment,
+  CodexTaskResource,
+  CodexTaskResourceKind,
   CodexTestRepairTaskPayload,
   CodexTimelineEntry,
+  ZentaoAutomationCaseContext,
 } from '@/types/codex'
 import type { GitRepository } from '@/types/gitRepository'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type { ZentaoBug } from '@/types/zentao'
 import type {
   TokenUsageSnapshot,
@@ -157,6 +201,10 @@ import type {
 } from '@/types/usage'
 import type { TestEnvironment } from '@/types/testEnvironment'
 import type { ZentaoTestResult } from '@/types/zentaoTest'
+import type {
+  ZentaoPlanProject,
+  ZentaoPlanTaskContext,
+} from '@/types/zentaoPlan'
 import type { WorkDirectory } from '@/types/workDirectory'
 import type { WorkNote } from '@/types/workNote'
 import type {
@@ -167,11 +215,14 @@ import type {
 
 const emit = defineEmits<{
   notify: [message: string]
+  openUrl: [url: string]
   userTaskUpdate: [update: WorkTaskExecutionUpdate]
   repairTaskCreated: [payload: CodexTestRepairTaskPayload]
   openZentaoBug: [payload: { bugId: number; remoteId: string }]
   openCodeReview: [reviewId: string]
+  openWorkNote: [noteId: string]
   taskPanelVisibility: [open: boolean]
+  searchRequestHandled: [nonce: number]
 }>()
 
 const props = withDefaults(
@@ -181,6 +232,7 @@ const props = withDefaults(
     assistantIcon?: string | null
     userTasks?: WorkTask[]
     searchHistoryOpen?: boolean
+    searchRequest?: PageSearchRequest | null
   }>(),
   {
     active: true,
@@ -188,6 +240,7 @@ const props = withDefaults(
     assistantIcon: null,
     userTasks: () => [],
     searchHistoryOpen: false,
+    searchRequest: null,
   },
 )
 
@@ -196,6 +249,8 @@ const assistantDisplayName = computed(
 )
 const auth = useAuthStore()
 const codex = useCodexStore()
+const executingCodexTaskIds = new Set<string>()
+const threadResumePromises = new Map<string, Promise<void>>()
 const databaseStore = useDatabaseStore()
 const deploymentStore = useDeploymentStore()
 const gitRepositoryStore = useGitRepositoryStore()
@@ -210,6 +265,8 @@ const draft = ref('')
 const composer = ref<HTMLTextAreaElement | null>(null)
 const attachmentInput = ref<HTMLInputElement | null>(null)
 const pendingAttachments = ref<PendingAttachment[]>([])
+const imageAttachmentPreview =
+  ref<ImageAttachmentPreview | null>(null)
 const attachmentDragActive = ref(false)
 const codexModels = ref<CodexModelInfo[]>([])
 const modelsLoading = ref(false)
@@ -218,10 +275,13 @@ const transcript = ref<HTMLElement | null>(null)
 const transcriptFollow = ref(true)
 const transcriptHasNewContent = ref(false)
 const planExpanded = ref(false)
+const copiedTaskId = ref('')
+const replayingTaskId = ref('')
 const bridgeChecked = ref(false)
 const bridgeReady = ref(false)
 const bridgeConnected = ref(false)
 const bridgeExecutable = ref('')
+const activeAgentEngine = ref<AgentEngineId>('codex')
 const taskPanelOpen = ref(false)
 const taskPanel = ref<HTMLElement | null>(null)
 const taskPanelTrigger = ref<HTMLElement | null>(null)
@@ -230,6 +290,14 @@ const fileChangePreview = ref<{
   title: string
   changes: CodexFileChange[]
 } | null>(null)
+const highlightedFileChanges = computed(() => {
+  const preview = fileChangePreview.value
+  if (!preview) return []
+  return preview.changes.map((change) => ({
+    ...change,
+    lines: highlightDiffLines(change.path, change.diff),
+  }))
+})
 const undoFileChangeTarget = ref<{
   task: CodexTask
   changes: CodexFileChange[]
@@ -253,6 +321,10 @@ const sessionSearchQuery = ref('')
 const pinnedSectionOpen = ref(true)
 const projectsSectionOpen = ref(true)
 const collapsedProjectKeys = ref<string[]>([])
+const draggingProjectKey = ref('')
+const projectDropTargetKey = ref('')
+const projectOrderByWorkspace =
+  ref<CodexProjectOrderByWorkspace>({})
 const createProjectOpen = ref(false)
 const projectName = ref('')
 const projectSourceMode = ref<'folder' | 'workDirectory'>('folder')
@@ -261,6 +333,7 @@ const projectWorkDirectoryPath = ref('')
 const choosingProjectFolder = ref(false)
 const projectError = ref('')
 const deleteSessionTarget = ref<CodexSession | null>(null)
+const archiveDialogOpen = ref(false)
 const sessionContextMenuOpen = ref(false)
 const sessionContextMenu = ref<HTMLElement | null>(null)
 const contextMenuSession = ref<CodexSession | null>(null)
@@ -283,7 +356,7 @@ const developmentPicker = ref<HTMLElement | null>(null)
 const gitCommitPickerOpen = ref(false)
 const gitCommitPicker = ref<HTMLElement | null>(null)
 const gitCommitSearchQuery = ref('')
-const gitCommitRepositoryId = ref('')
+const gitCommitRepositoryIds = ref<string[]>([])
 const developmentResourceKind = ref<DevelopmentResourceKind>('git')
 const developmentSearchQuery = ref('')
 const developmentResourcesLoading = ref(false)
@@ -305,12 +378,12 @@ const accessMode = ref<HTMLElement | null>(null)
 const accessModePopover = ref<HTMLElement | null>(null)
 const bugSearchQuery = ref('')
 const composerBugIds = ref<number[]>([])
+const composerExternalBugs = ref<ZentaoBug[]>([])
 const composerTestBugId = ref<number | null>(null)
 const composerTestRunId = ref('')
 const composerTestEvidenceDirectory = ref('')
 const composerTestEnvironment = ref<TestEnvironment | null>(null)
-const composerTestUsername = ref('')
-const composerTestPassword = ref('')
+const composerTestDeploymentHandledByCodex = ref(false)
 const composerCodeReviewId = ref('')
 const composerCodeReviewMode = ref<'initial' | 'repair'>('initial')
 const composerCodeReviewTitle = ref('')
@@ -332,9 +405,14 @@ const pendingInternalPrompt = ref<{
   prompt: string
   displayPrompt: string
 } | null>(null)
+const pendingPlanTask = ref<ZentaoPlanTaskContext | null>(null)
+const pendingAutomationCase =
+  ref<ZentaoAutomationCaseContext | null>(null)
+const pendingPrefillNonce = ref<number | null>(null)
 let stopCodexEvents: (() => void) | null = null
 let persistTimer: number | null = null
 let clockTimer: number | null = null
+let copiedTaskTimer: number | null = null
 let lastScrollKey = ''
 let transcriptProgrammaticScrollUntil = 0
 
@@ -345,8 +423,25 @@ const MAX_DEVELOPMENT_RESOURCES = 8
 const ZENTAO_SAVE_DELAY_MS = 250
 const NO_RESPONSE_UPDATE_ERROR = 'Codex 未返回修复说明，暂不更新 Bug 单'
 const TASK_WAITING_THRESHOLD_MS = 30_000
+const MCP_TOOL_WATCHDOG_TIMEOUTS: Record<string, number> = {
+  browser_status: 25_000,
+  browser_snapshot: 35_000,
+  browser_open: 40_000,
+  browser_click: 40_000,
+  browser_type: 40_000,
+  browser_press: 35_000,
+  browser_wait: 50_000,
+  browser_evaluate: 35_000,
+  browser_screenshot: 45_000,
+  browser_downloads: 25_000,
+  browser_fill_credentials: 150_000,
+  capability_set_update: 150_000,
+}
+const MCP_TOOL_WATCHDOG_DEFAULT_MS = 45_000
 const SESSION_CONTEXT_MENU_WIDTH = 188
-const SESSION_CONTEXT_MENU_HEIGHT = 116
+const SESSION_CONTEXT_MENU_HEIGHT = 160
+const stalledMcpActivityInterrupts = new Set<string>()
+const stalledCodexTaskIds = new Set<string>()
 
 interface PendingAttachment extends CodexTaskAttachment {
   localId: string
@@ -355,13 +450,16 @@ interface PendingAttachment extends CodexTaskAttachment {
   error: string
 }
 
-type DevelopmentResourceKind =
-  | 'git'
-  | 'database'
-  | 'deployment'
-  | 'server'
-  | 'website'
-  | 'application'
+interface ImageAttachmentPreview {
+  id: string
+  name: string
+  url: string
+  loading: boolean
+  error: string
+  revokeUrl?: boolean
+}
+
+type DevelopmentResourceKind = CodexTaskResourceKind
 
 interface DevelopmentResourceItem {
   key: string
@@ -462,6 +560,29 @@ const activeSession = computed(() =>
   ),
 )
 
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    sessionSearchOpen.value = true
+    sessionSearchQuery.value = request.text
+    codex.selectSession(request.targetId)
+    void nextTick(() => {
+      sessionPanelOpen.value = true
+      void nextTick(() => {
+        document
+          .querySelector<HTMLInputElement>(
+            '.codex-sidebar-search input[type="search"]',
+          )
+          ?.focus()
+      })
+    })
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
+)
+
 const activeWorkingDirectory = computed(() =>
   workspaceDirectories.value.find(
     (directory) => directory.path === activeSession.value?.cwd,
@@ -487,7 +608,10 @@ const linkedTaskBugs = computed(() => {
         ? [selectedBug.value.id]
         : []
   const bugsById = new Map(
-    zentao.bugs.map((bug) => [bug.id, bug]),
+    [
+      ...zentao.bugs,
+      ...composerExternalBugs.value,
+    ].map((bug) => [bug.id, bug]),
   )
   return ids
     .map((id) => bugsById.get(id))
@@ -505,9 +629,16 @@ const linkedBugLabel = computed(() => {
 
 const filteredBugChoices = computed(() => {
   const query = bugSearchQuery.value.trim().toLocaleLowerCase('zh-CN')
-  if (!query) return zentao.activeBugs
-  return zentao.activeBugs.filter((bug) =>
-    `#${bug.remoteId} ${bug.title} ${bug.productName}`
+  const bugs = zentao.bugs.filter((bug) => !bug.localDeleted)
+  if (!query) return bugs
+  return bugs.filter((bug) =>
+    [
+      `#${bug.remoteId}`,
+      bug.title,
+      bug.productName,
+      zentaoBugStatusMeta(bug).label,
+    ]
+      .join(' ')
       .toLocaleLowerCase('zh-CN')
       .includes(query),
   )
@@ -710,7 +841,7 @@ const developmentResourceItems = computed<DevelopmentResourceItem[]>(() => {
       if (latestRun) {
         promptLines.push(
           `最近执行：${latestRun.status} · exit ${latestRun.exitCode ?? '-'} · ${latestRun.summary || '无摘要'}`,
-          `最近执行时间：${latestRun.finishedAt}`,
+          `最近执行时间：${latestRun.finishedAt ?? '执行中'}`,
         )
       }
       return {
@@ -867,11 +998,14 @@ const gitCommitRepositories = computed(() =>
     ),
 )
 
-const selectedGitCommitRepository = computed(
+const selectedGitCommitRepositories = computed(() =>
+  gitCommitRepositories.value.filter((repository) =>
+    gitCommitRepositoryIds.value.includes(repository.id),
+  ),
+)
+const gitCommitTaskWillQueue = computed(
   () =>
-    gitCommitRepositories.value.find(
-      (repository) => repository.id === gitCommitRepositoryId.value,
-    ) ?? null,
+    Boolean(runningTask.value) || queuedTasks.value.length > 0,
 )
 
 const filteredGitCommitRepositories = computed(() => {
@@ -901,12 +1035,13 @@ const sortedSessions = computed(() => {
   const query = sessionSearchQuery.value.trim().toLocaleLowerCase('zh-CN')
   return [...workspaceSessions.value]
     .filter((session) => {
+      if (session.archived) return false
       if (session.tasks.length === 0) return false
       if (!query) return true
       return [
         session.title,
         session.cwd,
-        sessionPreview(session),
+        sessionPreviewSource(session),
       ]
         .join(' ')
         .toLocaleLowerCase('zh-CN')
@@ -917,9 +1052,53 @@ const sortedSessions = computed(() => {
         new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
     )
 })
+const allFilteredGitCommitRepositoriesSelected = computed(
+  () =>
+    filteredGitCommitRepositories.value.length > 0 &&
+    filteredGitCommitRepositories.value.every((repository) =>
+      gitCommitRepositoryIds.value.includes(repository.id),
+    ),
+)
+const archivedSessions = computed(() =>
+  workspaceSessions.value
+    .filter((session) => session.archived)
+    .sort((left, right) => {
+      const leftTime = new Date(
+        left.archivedAt ?? left.updatedAt ?? left.createdAt,
+      ).getTime()
+      const rightTime = new Date(
+        right.archivedAt ?? right.updatedAt ?? right.createdAt,
+      ).getTime()
+      return rightTime - leftTime
+    }),
+)
 const pinnedSessions = computed(() =>
   sortedSessions.value.filter((session) => session.pinned),
 )
+const allProjectKeysInOrder = computed(() => {
+  const createdAtByKey = new Map<string, number>()
+  for (const session of workspaceSessions.value) {
+    if (session.archived || session.pinned) continue
+    const path = normalizeComparablePath(session.cwd)
+    const key = path || '__unlinked__'
+    createdAtByKey.set(
+      key,
+      Math.min(
+        createdAtByKey.get(key) ?? Number.POSITIVE_INFINITY,
+        sessionCreatedAtMs(session),
+      ),
+    )
+  }
+  return orderCodexProjectGroups(
+    [...createdAtByKey].map(([key, createdAt]) => ({
+      key,
+      createdAt,
+    })),
+    projectOrderByWorkspace.value[
+      workspaces.activeWorkspaceId
+    ] ?? [],
+  ).map((group) => group.key)
+})
 const projectSessionGroups = computed(() => {
   const groups = new Map<
     string,
@@ -934,10 +1113,11 @@ const projectSessionGroups = computed(() => {
 
   for (const session of sortedSessions.value) {
     if (session.pinned) continue
-    const path = session.cwd.trim()
+    const path = normalizeComparablePath(session.cwd)
     const key = path || '__unlinked__'
-    const label =
-      path.split(/[\\/]/).filter(Boolean).at(-1) || '未关联项目'
+    const label = path
+      ? codexProjectDisplayName(session, path)
+      : '未关联项目'
     const existing = groups.get(key)
     if (existing) {
       existing.sessions.push(session)
@@ -956,8 +1136,11 @@ const projectSessionGroups = computed(() => {
     })
   }
 
-  return [...groups.values()].sort(
-    (a, b) => a.createdAt - b.createdAt,
+  return orderCodexProjectGroups(
+    [...groups.values()],
+    projectOrderByWorkspace.value[
+      workspaces.activeWorkspaceId
+    ] ?? [],
   )
 })
 
@@ -1000,6 +1183,12 @@ const runningTaskProgressLabel = computed(() => {
       : 'Codex 正在处理当前任务'
   }
   return `${assistantPendingLabel(task)} · 已用时 ${taskElapsedLabel(task)}${queuedLabel}`
+})
+const activeSessionStatusSummary = computed(() => {
+  const taskCount = activeSession.value?.tasks.length ?? 0
+  return activeSession.value?.status === 'running'
+    ? `${taskCount} 个任务 · ${runningTaskProgressLabel.value}`
+    : `${taskCount} 个任务`
 })
 const interruptingTaskId = ref('')
 
@@ -1510,6 +1699,11 @@ function removeAttachment(localId: string) {
   const attachment = pendingAttachments.value.find(
     (item) => item.localId === localId,
   )
+  if (
+    imageAttachmentPreview.value?.id === `pending:${localId}`
+  ) {
+    closeImageAttachmentPreview()
+  }
   if (attachment?.previewUrl) {
     URL.revokeObjectURL(attachment.previewUrl)
   }
@@ -1519,6 +1713,9 @@ function removeAttachment(localId: string) {
 }
 
 function clearPendingAttachments() {
+  if (imageAttachmentPreview.value?.id.startsWith('pending:')) {
+    closeImageAttachmentPreview()
+  }
   for (const attachment of pendingAttachments.value) {
     if (attachment.previewUrl) {
       URL.revokeObjectURL(attachment.previewUrl)
@@ -1526,6 +1723,166 @@ function clearPendingAttachments() {
   }
   pendingAttachments.value = []
   attachmentDragActive.value = false
+}
+
+async function hydratePrefillAttachments(
+  attachments: CodexTaskAttachment[],
+) {
+  clearPendingAttachments()
+  pendingAttachments.value = attachments.map((attachment) => ({
+    ...attachment,
+    localId: window.crypto.randomUUID(),
+    previewUrl: '',
+    uploading: false,
+    error: '',
+  }))
+  const workspaceId =
+    activeSession.value?.workspaceId ??
+    workspaces.activeWorkspaceId
+  if (!workspaceId) return
+  await Promise.all(
+    pendingAttachments.value
+      .filter((attachment) => attachment.kind === 'image')
+      .map(async (attachment) => {
+        if (!attachment.id) return
+        try {
+          const blob = await getCodexAttachmentPreview(
+            workspaceId,
+            attachment.id,
+          )
+          const previewUrl = URL.createObjectURL(blob)
+          const current = pendingAttachments.value.find(
+            (item) => item.localId === attachment.localId,
+          )
+          if (!current) {
+            URL.revokeObjectURL(previewUrl)
+            return
+          }
+          pendingAttachments.value =
+            pendingAttachments.value.map((item) =>
+              item.localId === attachment.localId
+                ? { ...item, previewUrl }
+                : item,
+            )
+        } catch {
+          // The uploaded attachment remains usable without a local thumbnail.
+        }
+      }),
+  )
+}
+
+function closeImageAttachmentPreview() {
+  if (
+    imageAttachmentPreview.value?.revokeUrl &&
+    imageAttachmentPreview.value.url.startsWith('blob:')
+  ) {
+    URL.revokeObjectURL(imageAttachmentPreview.value.url)
+  }
+  imageAttachmentPreview.value = null
+}
+
+function openPendingImageAttachmentPreview(
+  attachment: PendingAttachment,
+) {
+  if (
+    attachment.kind !== 'image' ||
+    !attachment.previewUrl
+  ) {
+    return
+  }
+  closeImageAttachmentPreview()
+  imageAttachmentPreview.value = {
+    id: `pending:${attachment.localId}`,
+    name: attachment.name,
+    url: attachment.previewUrl,
+    loading: false,
+    error: '',
+    revokeUrl: false,
+  }
+}
+
+async function openLocalImagePreview(activity: CodexActivity) {
+  const filePath = activity.detail.trim().split(/\r?\n/)[0]?.trim()
+  if (!filePath) return
+  closeImageAttachmentPreview()
+  const preview: ImageAttachmentPreview = {
+    id: `local:${filePath}`,
+    name: pathBasename(filePath),
+    url: '',
+    loading: true,
+    error: '',
+    revokeUrl: false,
+  }
+  imageAttachmentPreview.value = preview
+  try {
+    if (!window.workCoveDesktop?.previewLocalImage) {
+      throw new Error('本地图片预览仅支持桌面客户端')
+    }
+    const response =
+      await window.workCoveDesktop.previewLocalImage(filePath)
+    if (response.error || !response.dataUrl) {
+      throw new Error(response.error || '图片加载失败')
+    }
+    if (imageAttachmentPreview.value?.id !== preview.id) return
+    imageAttachmentPreview.value = {
+      ...preview,
+      url: response.dataUrl,
+      loading: false,
+    }
+  } catch (error) {
+    if (imageAttachmentPreview.value?.id !== preview.id) return
+    imageAttachmentPreview.value = {
+      ...preview,
+      loading: false,
+      error:
+        error instanceof Error ? error.message : '图片加载失败',
+    }
+  }
+}
+
+async function openImageAttachmentPreview(
+  attachment: CodexTaskAttachment,
+) {
+  if (attachment.kind !== 'image' || !attachment.id) return
+  closeImageAttachmentPreview()
+  const preview: ImageAttachmentPreview = {
+    id: attachment.id,
+    name: attachment.name,
+    url: '',
+    loading: true,
+    error: '',
+    revokeUrl: true,
+  }
+  imageAttachmentPreview.value = preview
+  try {
+    const workspaceId =
+      activeSession.value?.workspaceId ||
+      workspaces.activeWorkspaceId
+    const blob = await getCodexAttachmentPreview(
+      workspaceId,
+      attachment.id,
+    )
+    const url = URL.createObjectURL(blob)
+    if (imageAttachmentPreview.value?.id !== attachment.id) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    imageAttachmentPreview.value = {
+      ...preview,
+      url,
+      loading: false,
+    }
+  } catch (error) {
+    if (imageAttachmentPreview.value?.id !== attachment.id) return
+    imageAttachmentPreview.value = {
+      ...preview,
+      loading: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : '图片加载失败',
+    }
+  }
 }
 
 function formatFileSize(size: number) {
@@ -1648,7 +2005,7 @@ function appendSteerTimelineMessage(
   target: CodexTask,
   source: CodexTask,
 ) {
-  const text = (source.displayPrompt || source.prompt).trim()
+  const text = codexTaskDisplayText(source, '').trim()
   if (!text) return
   const timeline = ensureTaskTimeline(target)
   const id = `user-message:steer:${source.id}`
@@ -1957,6 +2314,18 @@ function toolActivityInput(detail: string) {
   return { name, input }
 }
 
+function normalizedToolName(value: string) {
+  const tool = value.trim()
+  const browserTool = tool.match(
+    /browser_(?:open|status|snapshot|click|type|press|wait|evaluate|screenshot|downloads|fill_credentials)/,
+  )?.[0]
+  if (browserTool) return browserTool
+  if (tool.includes('capability_set_update')) {
+    return 'capability_set_update'
+  }
+  return pathBasename(tool).replace(/^mcp__/, '').replace(/\./g, '_')
+}
+
 const toolActionLabels: Record<
   string,
   { running: string; completed: string }
@@ -2065,11 +2434,13 @@ function activityLabel(activity: CodexActivity) {
   }
   if (activity.type === 'tool') {
     const { name, input } = toolActivityInput(activity.detail)
-    const toolName = pathBasename(name)
+    const toolName = normalizedToolName(name)
     const action = toolActionLabels[toolName]
     if (action) {
-      if (failed) return `${action.completed}失败`
-      return running ? action.running : action.completed
+      if (failed) {
+        return `${action.completed.replace(/^已/, '')}失败 · ${toolName}`
+      }
+      return `${running ? action.running : action.completed} · ${toolName}`
     }
     const query = firstInputText(input, [
       'query',
@@ -2596,8 +2967,115 @@ function handleCodexEvent(event: CodexGatewayEvent) {
   }
 }
 
+function openZentaoBugReference(remoteId: string) {
+  const normalizedRemoteId = remoteId.trim()
+  if (!/^\d+$/.test(normalizedRemoteId)) return
+  const bug = zentao.bugs.find(
+    (item) => item.remoteId === normalizedRemoteId,
+  )
+  taskPanelOpen.value = false
+  emit('openZentaoBug', {
+    bugId: bug?.id ?? 0,
+    remoteId: normalizedRemoteId,
+  })
+}
+
+function codexTaskTextSegments(task: CodexTask) {
+  return splitCodexBugReferences(codexTaskDisplayText(task))
+}
+
+function codexTextSegments(value: string) {
+  return splitCodexBugReferences(value)
+}
+
+function decorateZentaoBugLinks(html: string) {
+  if (!html) return html
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const walker = document.createTreeWalker(
+    template.content,
+    NodeFilter.SHOW_TEXT,
+  )
+  const nodes: Text[] = []
+  let node = walker.nextNode()
+  while (node) {
+    nodes.push(node as Text)
+    node = walker.nextNode()
+  }
+  for (const textNode of nodes) {
+    if (
+      textNode.parentElement?.closest(
+        'a, code, pre, button, script, style',
+      )
+    ) {
+      continue
+    }
+    const segments = splitCodexBugReferences(textNode.textContent ?? '')
+    if (!segments.some((segment) => segment.kind === 'bug')) continue
+    const fragment = document.createDocumentFragment()
+    for (const segment of segments) {
+      if (segment.kind === 'text') {
+        fragment.append(document.createTextNode(segment.text))
+        continue
+      }
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'codex-inline-bug-link'
+      button.dataset.zentaoBugId = segment.remoteId ?? ''
+      button.title = `打开禅道 Bug #${segment.remoteId}`
+      button.textContent = segment.text
+      fragment.append(button)
+    }
+    textNode.replaceWith(fragment)
+  }
+  return template.innerHTML
+}
+
 function renderMarkdown(value: string) {
-  return DOMPurify.sanitize(marked.parse(value) as string)
+  const prepared = prepareCodeReviewResultMarkdown(
+    value,
+    parseCodeReviewResult,
+  )
+  const sanitized = DOMPurify.sanitize(
+    marked.parse(prepared.markdown) as string,
+  )
+  return decorateZentaoBugLinks(
+    decorateStructuredMarkdown(
+      decorateCodeReviewResultMarkdown(
+        sanitized,
+        prepared.results,
+      ),
+    ),
+  )
+}
+
+function handleMarkdownClick(event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const bugLink = target.closest<HTMLElement>(
+    'button.codex-inline-bug-link[data-zentao-bug-id]',
+  )
+  if (bugLink) {
+    event.preventDefault()
+    event.stopPropagation()
+    openZentaoBugReference(
+      bugLink.dataset.zentaoBugId ?? '',
+    )
+    return
+  }
+  const anchor = target.closest('a')
+  const href = anchor?.getAttribute('href')?.trim() ?? ''
+  if (!href || href.startsWith('#')) return
+  event.preventDefault()
+  event.stopPropagation()
+  try {
+    const url = normalizeTextUrl(
+      new URL(href, window.location.href).toString(),
+    )
+    if (url) emit('openUrl', url)
+  } catch {
+    emit('notify', '链接格式无效')
+  }
 }
 
 function formatTime(value: string) {
@@ -2969,7 +3447,7 @@ function openFileChangePreview(
     emit('notify', '没有可查看的文件变更')
     return
   }
-  const taskLabel = (task.displayPrompt || task.prompt)
+  const taskLabel = codexTaskDisplayText(task)
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60)
@@ -2977,16 +3455,6 @@ function openFileChangePreview(
     title: `${taskLabel || 'Codex'} · 文件变更`,
     changes,
   }
-}
-
-function diffLineClass(line: string) {
-  if (line.startsWith('@@')) return 'codex-diff-line--hunk'
-  if (line.startsWith('+++') || line.startsWith('---')) {
-    return 'codex-diff-line--meta'
-  }
-  if (line.startsWith('+')) return 'codex-diff-line--add'
-  if (line.startsWith('-')) return 'codex-diff-line--delete'
-  return ''
 }
 
 function requestUndoFileChanges(
@@ -3053,7 +3521,7 @@ async function confirmUndoFileChanges() {
 }
 
 function statusIcon(task: CodexTask) {
-  if (task.status === 'running') return LoaderCircle
+  if (task.status === 'running') return UiFidgetSpinner
   if (task.status === 'completed') return Check
   if (task.status === 'failed') return CircleAlert
   if (task.status === 'queued') return Clock3
@@ -3198,21 +3666,24 @@ function assistantPendingLabel(task: CodexTask) {
     : '正在分析下一步'
 }
 
-function sessionPreview(session: CodexSession) {
+function sessionPreviewSource(session: CodexSession) {
   const task =
     [...session.tasks]
       .reverse()
       .find((item) => item.status === 'running') ??
     session.tasks.at(-1)
   const source =
-    task?.displayPrompt ||
+    (task ? codexTaskDisplayText(task, '') : '') ||
     task?.response ||
-    task?.prompt ||
     ''
-  const preview = source
+  return source
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+function sessionPreview(session: CodexSession) {
+  const preview = sessionPreviewSource(session)
   const title = session.title.replace(/\s+/g, ' ').trim()
   if (
     preview &&
@@ -3223,11 +3694,58 @@ function sessionPreview(session: CodexSession) {
   ) {
     return ''
   }
-  return preview
+  return preview.length > 160
+    ? `${preview.slice(0, 160).trimEnd()}…`
+    : preview
 }
 
 function toggleSessionPinned(session: CodexSession) {
   codex.togglePinned(session.id)
+}
+
+function archiveSession(session: CodexSession) {
+  if (session.status === 'running') {
+    emit('notify', '对话正在执行任务，停止后才能归档')
+    return
+  }
+  const wasActive = codex.activeSessionId === session.id
+  const next = sortedSessions.value.find((item) => item.id !== session.id)
+  if (!codex.archiveSession(session.id)) {
+    emit('notify', '无法归档这个对话')
+    return
+  }
+  if (wasActive) {
+    if (next) {
+      codex.selectSession(next.id)
+    } else {
+      codex.clearActiveSession()
+      ensureWorkspaceSession()
+    }
+  }
+  emit('notify', `对话「${session.title}」已归档`)
+}
+
+function unarchiveSession(id: string) {
+  const session = workspaceSessions.value.find((item) => item.id === id)
+  if (!session) return
+  codex.unarchiveSession(id)
+  codex.selectSession(id)
+  emit('notify', `对话「${session.title}」已取消归档`)
+}
+
+function deleteArchivedSession(id: string) {
+  const session = workspaceSessions.value.find((item) => item.id === id)
+  if (!session) return
+  deleteSessionTarget.value = session
+}
+
+function deleteAllArchivedSessions() {
+  const sessions = [...archivedSessions.value]
+  if (sessions.length === 0) return
+  for (const session of sessions) {
+    codex.removeSession(session.id)
+  }
+  emit('notify', `已永久删除 ${sessions.length} 个归档对话`)
 }
 
 function closeSessionContextMenu() {
@@ -3270,6 +3788,14 @@ function toggleContextMenuSessionPinned() {
   toggleSessionPinned(session)
   closeSessionContextMenu()
 }
+
+function archiveContextMenuSession() {
+  const session = contextMenuSession.value
+  if (!session) return
+  closeSessionContextMenu()
+  archiveSession(session)
+}
+
 
 function renameContextMenuSession() {
   const session = contextMenuSession.value
@@ -3323,6 +3849,63 @@ function toggleProjectGroup(key: string) {
   collapsedProjectKeys.value = collapsedProjectKeys.value.includes(key)
     ? collapsedProjectKeys.value.filter((item) => item !== key)
     : [...collapsedProjectKeys.value, key]
+}
+
+function startProjectDrag(event: DragEvent, projectKey: string) {
+  draggingProjectKey.value = projectKey
+  projectDropTargetKey.value = projectKey
+  if (!event.dataTransfer) return
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/plain', projectKey)
+}
+
+function dragProjectOver(event: DragEvent, projectKey: string) {
+  if (
+    !draggingProjectKey.value ||
+    draggingProjectKey.value === projectKey
+  ) {
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  projectDropTargetKey.value = projectKey
+}
+
+function dropProject(event: DragEvent, targetKey: string) {
+  event.preventDefault()
+  const sourceKey =
+    draggingProjectKey.value ||
+    event.dataTransfer?.getData('text/plain') ||
+    ''
+  if (!sourceKey || sourceKey === targetKey) {
+    resetProjectDrag()
+    return
+  }
+  const currentKeys = allProjectKeysInOrder.value
+  const nextKeys = reorderCodexProjectKeys(
+    currentKeys,
+    sourceKey,
+    targetKey,
+  )
+  if (nextKeys.some((key, index) => key !== currentKeys[index])) {
+    const workspaceId = workspaces.activeWorkspaceId
+    projectOrderByWorkspace.value = {
+      ...projectOrderByWorkspace.value,
+      [workspaceId]: nextKeys,
+    }
+    if (auth.email) {
+      saveCodexProjectOrder(
+        auth.email,
+        projectOrderByWorkspace.value,
+      )
+    }
+  }
+  resetProjectDrag()
+}
+
+function resetProjectDrag() {
+  draggingProjectKey.value = ''
+  projectDropTargetKey.value = ''
 }
 
 function defaultProjectNameFromPath(path: string) {
@@ -3417,7 +4000,7 @@ function createSession() {
   sessionBrandMenuOpen.value = false
   selectedUserTaskIds.value = []
   const existingDraft = workspaceSessions.value.find(
-    (session) => session.tasks.length === 0,
+    (session) => !session.archived && session.tasks.length === 0,
   )
   if (existingDraft) {
     codex.selectSession(existingDraft.id)
@@ -3468,7 +4051,10 @@ function resolvePreferredWorkingDirectory() {
 }
 
 function ensureWorkspaceSession() {
-  if (workspaceSessions.value.length === 0) {
+  const activeSessions = workspaceSessions.value.filter(
+    (session) => !session.archived,
+  )
+  if (activeSessions.length === 0) {
     if (codex.activeSessionId) codex.clearActiveSession()
     const preferredDirectory = resolvePreferredWorkingDirectory()
     codex.createSession(
@@ -3478,13 +4064,44 @@ function ensureWorkspaceSession() {
     return
   }
   if (
-    !workspaceSessions.value.some(
+    !activeSessions.some(
       (session) => session.id === codex.activeSessionId,
     )
   ) {
-    codex.selectSession(workspaceSessions.value[0].id)
+    codex.selectSession(activeSessions[0].id)
   }
 
+}
+
+function openOrCreateZentaoBugSession(
+  bug: ZentaoBug,
+  requestedCwd: string,
+  title: string,
+) {
+  const reusableId = reusableZentaoBugSessionId(
+    codex.sessions,
+    workspaces.activeWorkspaceId,
+    bug.id,
+    bug.remoteId,
+  )
+  const reusable = reusableId
+    ? codex.sessions.find((session) => session.id === reusableId)
+    : null
+  if (reusable) {
+    if (reusable.archived) codex.unarchiveSession(reusable.id)
+    codex.selectSession(reusable.id)
+    if (reusable.cwd) rememberPreferredWorkingDirectory(reusable.cwd)
+    return reusable.id
+  }
+
+  const cwd = requestedCwd || resolvePreferredWorkingDirectory()
+  const session = codex.createSession(
+    workspaces.activeWorkspaceId,
+    cwd,
+    title,
+  )
+  if (cwd) rememberPreferredWorkingDirectory(cwd)
+  return session.id
 }
 
 function selectSession(id: string) {
@@ -3519,7 +4136,7 @@ function confirmDeleteSession() {
 
   if (codex.activeSessionId === session.id) {
     const next = workspaceSessions.value.find(
-      (item) => item.id !== session.id,
+      (item) => !item.archived && item.id !== session.id,
     )
     codex.selectSession(next?.id ?? '')
   }
@@ -3697,8 +4314,105 @@ function taskNoteExists(task: CodexTask) {
   return noteStore.notes.some((note) => note.content.includes(marker))
 }
 
+function canReplayTask(task: CodexTask) {
+  return (
+    bridgeReady.value &&
+    task.status !== 'running' &&
+    task.status !== 'queued' &&
+    Boolean((task.prompt || task.displayPrompt || '').trim())
+  )
+}
+
+async function replayTask(task: CodexTask) {
+  const session = activeSession.value
+  if (!session || !canReplayTask(task)) return
+  const prompt = (task.prompt || task.displayPrompt || '').trim()
+  const displayPrompt = codexTaskDisplayText(task)
+  if (!prompt) {
+    emit('notify', '这条消息没有可重新执行的内容')
+    return
+  }
+
+  const shouldQueue =
+    Boolean(runningTask.value) || queuedTasks.value.length > 0
+  const replayed = shouldQueue
+    ? codex.enqueueTask(
+        session.id,
+        prompt,
+        displayPrompt,
+        task.attachments ?? [],
+      )
+    : codex.startTask(
+        session.id,
+        prompt,
+        displayPrompt,
+        task.attachments ?? [],
+      )
+  if (!replayed) return
+
+  replayed.displayPrompt = displayPrompt
+  if (task.developmentResources?.length) {
+    replayed.developmentResources =
+      task.developmentResources.map((resource) => ({
+        ...resource,
+      }))
+  }
+  replayed.model = task.model || session.model || undefined
+  replayed.reasoningEffort =
+    task.reasoningEffort || session.reasoningEffort || undefined
+  replayed.accessMode =
+    session.accessMode ?? task.accessMode ?? 'workspace'
+  replayed.gitBranchMode = 'current'
+  codex.persist()
+  scrollToLatest(true)
+  emit(
+    'notify',
+    shouldQueue ? '已重新加入执行队列' : '正在重新执行这条任务',
+  )
+  if (shouldQueue) return
+
+  replayingTaskId.value = task.id
+  try {
+    await executeTask(session, replayed)
+  } finally {
+    if (replayingTaskId.value === task.id) {
+      replayingTaskId.value = ''
+    }
+  }
+}
+
+async function copyTaskPrompt(task: CodexTask) {
+  const text = codexTaskDisplayText(task).trim()
+  if (!text) {
+    emit('notify', '这条消息没有可复制的内容')
+    return
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = text
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.append(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      textarea.remove()
+    }
+    copiedTaskId.value = task.id
+    if (copiedTaskTimer) window.clearTimeout(copiedTaskTimer)
+    copiedTaskTimer = window.setTimeout(() => {
+      copiedTaskId.value = ''
+      copiedTaskTimer = null
+    }, 1600)
+  } catch {
+    emit('notify', '复制失败，请手动选择文本')
+  }
+}
+
 function taskNoteTitle(task: CodexTask) {
-  const source = (task.displayPrompt || task.prompt)
+  const source = codexTaskDisplayText(task)
     .split('\n')
     .map((line) => line.replace(/^#+\s*/, '').trim())
     .find(Boolean)
@@ -3715,7 +4429,7 @@ function addTaskToNotes(task: CodexTask) {
     return
   }
 
-  const prompt = (task.displayPrompt || task.prompt).trim()
+  const prompt = codexTaskDisplayText(task).trim()
   const bugIds = taskZentaoBugIds(task)
   const remoteBugIds = bugIds.map(
     (bugId) =>
@@ -3767,6 +4481,57 @@ function addTaskToNotes(task: CodexTask) {
       error instanceof Error ? error.message : '加入速记失败',
     )
   }
+}
+
+function openWorkNote(noteId: string) {
+  const note = noteStore.notes.find((item) => item.id === noteId)
+  if (!note) {
+    emit('notify', '对应速记已不存在')
+    return
+  }
+  emit('openWorkNote', noteId)
+}
+
+function resolveCompletedWorkNotes() {
+  const resolvedNoteIds = new Set<string>()
+  let changed = false
+  for (const taskSession of codex.sessions) {
+    if (workSpaceMismatch(taskSession.workspaceId)) continue
+    for (const task of taskSession.tasks) {
+      if (
+        task.status !== 'completed' ||
+        !task.workNoteId ||
+        task.workNoteResolvedAt
+      ) {
+        continue
+      }
+      const note = noteStore.notes.find(
+        (item) => item.id === task.workNoteId,
+      )
+      if (!note) continue
+      if (!note.resolved) {
+        noteStore.setResolved(note.id, true)
+        resolvedNoteIds.add(note.id)
+      }
+      task.workNoteResolvedAt = new Date().toISOString()
+      task.workNoteTitle ||= note.title
+      codex.touchSession(taskSession)
+      changed = true
+    }
+  }
+  if (changed) codex.persist()
+  if (resolvedNoteIds.size > 0) {
+    emit(
+      'notify',
+      resolvedNoteIds.size === 1
+        ? 'Codex 已完成任务，对应速记已标记为已解决'
+        : `Codex 已完成任务，${resolvedNoteIds.size} 条速记已标记为已解决`,
+    )
+  }
+}
+
+function workSpaceMismatch(workspaceId: string) {
+  return workspaceId !== workspaces.activeWorkspaceId
 }
 
 function noteUpdatedLabel(note: WorkNote) {
@@ -3828,13 +4593,6 @@ function workTaskStatusLabel(task: WorkTask) {
   if (status === 'failed') return '执行失败'
   if (status === 'interrupted') return '已中断'
   return '待执行'
-}
-
-function workTaskPreview(task: WorkTask) {
-  return (
-    task.description?.replace(/\s+/g, ' ').trim() ||
-    `${task.project || '收件箱'} · ${workTaskStatusLabel(task)}`
-  ).slice(0, 140)
 }
 
 function toggleNotePicker() {
@@ -3983,13 +4741,15 @@ function toggleGitCommitPicker() {
   const currentPath = normalizeComparablePath(
     activeSession.value?.cwd ?? '',
   )
-  gitCommitRepositoryId.value =
-    gitCommitRepositories.value.find(
-      (repository) =>
-        normalizeComparablePath(repository.path) === currentPath,
-    )?.id ??
-    gitCommitRepositories.value[0]?.id ??
-    ''
+  const currentRepository = gitCommitRepositories.value.find(
+    (repository) =>
+      normalizeComparablePath(repository.path) === currentPath,
+  )
+  gitCommitRepositoryIds.value = currentRepository
+    ? [currentRepository.id]
+    : gitCommitRepositories.value[0]
+      ? [gitCommitRepositories.value[0].id]
+      : []
   void gitRepositoryStore
     .refreshWorkspace(workspaces.activeWorkspaceId)
     .catch(() => undefined)
@@ -4000,10 +4760,52 @@ function toggleGitCommitPicker() {
   })
 }
 
-function submitGitCommitTask() {
-  const repository = selectedGitCommitRepository.value
-  if (!repository) {
-    emit('notify', '请选择一个本地 Git 项目')
+function toggleGitCommitRepository(repositoryId: string) {
+  const next = new Set(gitCommitRepositoryIds.value)
+  if (next.has(repositoryId)) next.delete(repositoryId)
+  else next.add(repositoryId)
+  gitCommitRepositoryIds.value = gitCommitRepositories.value
+    .filter((repository) => next.has(repository.id))
+    .map((repository) => repository.id)
+}
+
+function toggleAllFilteredGitCommitRepositories() {
+  const filteredIds = new Set(
+    filteredGitCommitRepositories.value.map(
+      (repository) => repository.id,
+    ),
+  )
+  const allSelected =
+    filteredIds.size > 0 &&
+    [...filteredIds].every((repositoryId) =>
+      gitCommitRepositoryIds.value.includes(repositoryId),
+    )
+  const next = new Set(gitCommitRepositoryIds.value)
+  for (const repositoryId of filteredIds) {
+    if (allSelected) next.delete(repositoryId)
+    else next.add(repositoryId)
+  }
+  gitCommitRepositoryIds.value = gitCommitRepositories.value
+    .filter((repository) => next.has(repository.id))
+    .map((repository) => repository.id)
+}
+
+function gitCommitBatchTitle(
+  repositories: Array<{ name: string }>,
+) {
+  const names = repositories.map((repository) => repository.name)
+  if (names.length <= 2) return `提交并推送 · ${names.join('、')}`
+  return `提交并推送 · ${names.slice(0, 2).join('、')} 等 ${names.length} 个仓库`
+}
+
+async function submitGitCommitTask() {
+  const repositories = selectedGitCommitRepositories.value
+  if (repositories.length === 0) {
+    emit('notify', '请选择一个或多个本地 Git 项目')
+    return
+  }
+  if (!bridgeReady.value) {
+    emit('notify', 'Codex 后端尚未连接')
     return
   }
   let session = activeSession.value
@@ -4015,45 +4817,54 @@ function submitGitCommitTask() {
     emit('notify', '当前没有可用的 Codex 会话')
     return
   }
-  if (
-    session.status === 'running' &&
-    normalizeComparablePath(session.cwd) !==
-      normalizeComparablePath(repository.path)
-  ) {
-    emit('notify', '当前任务完成后才能切换 Git 项目')
-    return
-  }
-
-  clearComposerCodeReviewTarget()
-  clearPendingDevelopmentBranch()
-  clearComposerTestTarget()
-  composerBugIds.value = []
-  zentao.selectBug(0)
-  selectedUserTaskIds.value = []
-  selectedNoteId.value = ''
-  selectedDevelopmentResources.value = []
-  selectedBuiltinMcpIds.value = []
-  if (session.cwd !== repository.path && session.status !== 'running') {
-    session.cwd = repository.path
-    rememberPreferredWorkingDirectory(repository.path)
+  const shouldQueue =
+    Boolean(runningTask.value) || queuedTasks.value.length > 0
+  const primaryRepository = repositories[0]
+  if (!shouldQueue && session.cwd !== primaryRepository.path) {
+    session.cwd = primaryRepository.path
+    rememberPreferredWorkingDirectory(primaryRepository.path)
     codex.touchSession(session)
     codex.persist()
   }
-  const displayPrompt = `提交代码 · ${repository.name}`
-  pendingInternalPrompt.value = {
-    prompt: buildCodexCommitPrompt(repository),
-    displayPrompt,
+  const displayPrompt = gitCommitBatchTitle(repositories)
+  const prompt = buildCodexBatchCommitPrompt(repositories)
+  const task = shouldQueue
+    ? codex.enqueueTask(session.id, prompt, displayPrompt)
+    : codex.startTask(session.id, prompt, displayPrompt)
+  if (!task) {
+    emit('notify', '无法创建 Git 提交任务')
+    return
   }
-  draft.value = displayPrompt
+  task.displayPrompt = displayPrompt
+  task.gitBranchMode = 'current'
+  // Git commit and push require updates under .git, which workspace-write
+  // intentionally keeps read-only. Scope restrictions still live in the
+  // commit prompt and selected repository list.
+  task.accessMode = 'full'
+  codex.persist()
   gitCommitPickerOpen.value = false
+  gitCommitRepositoryIds.value = []
+  scrollToLatest(true)
+  if (shouldQueue) {
+    emit(
+      'notify',
+      repositories.length > 1
+        ? `已将 ${repositories.length} 个仓库的批量提交并推送任务加入队列`
+        : `已将「${primaryRepository.name}」提交并推送任务加入队列`,
+    )
+    if (!runningTask.value) {
+      const firstQueued = nextQueuedTask(session)
+      if (firstQueued) void executeTask(session, firstQueued)
+    }
+    return
+  }
   emit(
     'notify',
-    `已将「${repository.name}」提交任务带入对话，由 Codex 生成提交说明`,
+    repositories.length > 1
+      ? `正在为 ${repositories.length} 个仓库执行批量提交、更新和 push`
+      : `正在为「${primaryRepository.name}」执行提交、更新和 push`,
   )
-  void nextTick(() => {
-    resizeComposer()
-    composer.value?.focus()
-  })
+  await executeTask(session, task)
 }
 
 function toggleDevelopmentPicker() {
@@ -4155,8 +4966,7 @@ function clearComposerTestTarget() {
   composerTestRunId.value = ''
   composerTestEvidenceDirectory.value = ''
   composerTestEnvironment.value = null
-  composerTestUsername.value = ''
-  composerTestPassword.value = ''
+  composerTestDeploymentHandledByCodex.value = false
 }
 
 function clearComposerCodeReviewTarget() {
@@ -4187,7 +4997,6 @@ function userTaskPrompt(task: WorkTask, userText: string) {
     .join('、')
   return [
     '【工作台任务】',
-    `任务名称：${task.title}`,
     `所属项目：${task.project || '收件箱'}`,
     `项目路径：${task.projectPath || '未指定'}`,
     `优先级：${task.priority}`,
@@ -4213,6 +5022,7 @@ function bugTaskPrompt(bugs: ZentaoBug[], userText: string) {
       `Bug #${bug.remoteId}：${bug.title}`,
       `产品：${bug.productName}`,
       `严重程度：${bug.severity || '未设置'} · 优先级：P${bug.priority || '-'}`,
+      `禅道状态：${zentaoBugStatusMeta(bug).label}`,
       `重现步骤：${bug.steps || '禅道未提供'}`,
       '',
       '【补充要求】',
@@ -4225,7 +5035,7 @@ function bugTaskPrompt(bugs: ZentaoBug[], userText: string) {
       '4. 执行必要的测试、类型检查或构建验证，并检查相关回归风险。',
       '',
       '【Bug 单更新】',
-      '不要只在回复中口头说明。任务成功后，平台会提取以下两段内容，直接更新对应禅道 Bug 单的解决方案和问题原因。',
+      '不要只在回复中口头说明。任务成功后，平台会提取以下两段内容作为修复备注上传到对应禅道 Bug 单，但不会提前修改禅道解决状态。',
       '请在最终回复末尾严格保留标题和顺序，否则 Bug 单将无法正确更新：',
       '解决方案：',
       '<具体修复内容、涉及模块和验证结果>',
@@ -4245,6 +5055,7 @@ function bugTaskPrompt(bugs: ZentaoBug[], userText: string) {
       `项目：${bug.projectName || '未关联项目'}`,
       `产品：${bug.productName || '未知产品'}`,
       `严重程度：${bug.severity || '未设置'} · 优先级：P${bug.priority || '-'}`,
+      `禅道状态：${zentaoBugStatusMeta(bug).label}`,
       `重现步骤：${bug.steps || '禅道未提供'}`,
     ]),
     '',
@@ -4277,8 +5088,8 @@ function bugTestPrompt(
   evidenceDirectory: string,
   userText: string,
   environment: TestEnvironment,
-  username: string,
-  password: string,
+  projects: ZentaoPlanProject[] = [],
+  deploymentHandledByCodex = false,
 ) {
   return [
     '【Codex 修复验证】',
@@ -4287,13 +5098,27 @@ function bugTestPrompt(
     `产品：${bug.productName || '未知产品'}`,
     `严重程度：${bug.severity || '未设置'} · 优先级：P${bug.priority || '-'}`,
     `重现步骤：${bug.steps || '禅道未提供'}`,
+    ...(projects.length > 0
+      ? [
+          '',
+          '【涉及 Codex 项目】',
+          ...zentaoPlanProjectReferenceLines(projects),
+          '这是多项目联调场景，请检查所有相关项目，不要只检查主工作目录。',
+        ]
+      : []),
     '',
     '【测试环境】',
     `环境名称：${environment.name}`,
     `访问地址：${environment.url}`,
-    `用户名：${username}`,
-    `密码：${password}`,
-    '以上凭据只用于本次验证，不要在最终回复、截图、命令参数或日志中复述密码。',
+    '登录凭据：使用 WorkCove 密码库中与当前网站匹配的条目，不要在提示词、回复、截图、命令参数或日志中复述用户名和密码。',
+    ...(deploymentHandledByCodex
+      ? [
+          '',
+          '【部署要求】',
+          '平台没有选择平台部署脚本。请先读取项目中的构建、启动和部署说明，将本次修复实际部署到上述测试环境；不要直接验证旧版本。',
+          '如果无法确认部署方式、缺少服务器权限、构建产物无法生成或部署失败，必须明确输出阻塞原因，不得伪造测试结果。',
+        ]
+      : []),
     '',
     '【测试目标】',
     `在测试环境「${environment.name}」验证该 Bug 是否已经修复。不要修改 Bug 状态，不要回写禅道，不要更新或发布本地客户端。`,
@@ -4301,11 +5126,13 @@ function bugTestPrompt(
     '',
     '【测试要求】',
     '1. 阅读问题描述和相关实现，确认本次要验证的实际行为。',
-    '2. 优先执行已有自动化测试；涉及页面时使用浏览器或 Playwright 验证真实交互。',
-    '3. 至少生成一张能够证明验证结果的截图。页面问题必须截取修复后的实际页面状态；非页面问题可截取测试命令、测试报告或关键输出。',
-    `4. 截图只能保存到以下受控目录：${evidenceDirectory}`,
-    '5. 截图使用 png、jpg、jpeg 或 webp 格式，文件名直接写清楚场景，例如 bug-fixed.png。',
-    '6. 不得伪造测试结果或截图。无法验证时必须明确写出阻塞原因。',
+    '2. 优先执行已有自动化测试；涉及页面时必须使用 WorkCove Browser MCP 操作内置浏览器，不要用 Playwright、普通 HTTP 请求或外部浏览器代替。',
+    '3. 先调用 browser_open，再调用 browser_snapshot。看到登录表单后必须调用 browser_fill_credentials，从密码库自动匹配并填充账号密码；禁止使用 browser_type 输入密码，也不要向用户索要登录凭据。',
+    '4. 密码库填充完成后继续调用 browser_snapshot 确认已经离开登录页，再执行 Bug 验证。遇到验证码或二次验证时，请让用户在可见的内置浏览器中完成后继续。',
+    '5. 至少生成一张能够证明验证结果的截图。页面问题必须截取修复后的实际页面状态；非页面问题可截取测试命令、测试报告或关键输出。',
+    `6. 截图只能保存到以下受控目录：${evidenceDirectory}`,
+    '7. 截图使用 png、jpg、jpeg 或 webp 格式，文件名直接写清楚场景，例如 bug-fixed.png。',
+    '8. 不得伪造测试结果或截图。无法验证时必须明确写出阻塞原因。',
     '',
     '【输出格式】',
     '最终回复必须严格保留以下四段，标题不可修改：',
@@ -4353,7 +5180,8 @@ function promptWithDevelopmentResources(prompt: string) {
         '',
         '【内置浏览器要求】',
         '如果关联网址涉及登录、验证码、前端交互、下载或有权限的页面操作，必须优先使用 WorkCove Browser MCP 工具操作客户端内置浏览器。',
-        '先调用 browser_open 打开网址并复用现有登录会话；需要用户登录时，请让用户在可见的内置浏览器中完成登录，不要索要或处理密码。',
+        '先调用 browser_open 打开网址并复用现有登录会话；出现登录表单时调用 browser_fill_credentials，从密码库自动匹配并填充账号密码。',
+        '禁止使用 browser_type 输入密码，也不要向用户索要登录凭据。密码库锁定或遇到验证码时，再请用户在可见的内置浏览器中完成操作。',
         '页面操作前调用 browser_snapshot，优先使用 ref 执行 click/type；下载后使用 browser_downloads 获取实际保存路径。',
         '如果任务是把能力集网站配置同步到 app_audit，优先调用 capability_set_update；首次先使用 confirm=false 预览，用户确认执行后再使用 confirm=true。',
       ]
@@ -4366,6 +5194,17 @@ function promptWithDevelopmentResources(prompt: string) {
     '【任务要求】',
     prompt,
   ].join('\n')
+}
+
+function developmentResourceContexts(
+  resources: DevelopmentResourceItem[],
+): CodexTaskResource[] {
+  return resources.map((resource) => ({
+    key: resource.key,
+    kind: resource.kind,
+    name: resource.name,
+    meta: resource.meta,
+  }))
 }
 
 function promptWithGitPolicy(
@@ -4430,8 +5269,11 @@ function canOpenTaskTestResult(task: CodexTask) {
 }
 
 function openTaskZentaoBug(task: CodexTask) {
-  const bugId = task.zentaoTestBugId
-  const remoteId = task.zentaoTestRemoteId?.trim()
+  const automation = task.zentaoAutomationCase
+  const bugId = task.zentaoTestBugId || automation?.bugId
+  const remoteId =
+    task.zentaoTestRemoteId?.trim() ||
+    automation?.bugRemoteId?.trim()
   if (!bugId || !remoteId) {
     emit('notify', '当前测试任务没有关联 Bug 单')
     return
@@ -4470,6 +5312,7 @@ async function publishTaskTestResultComment() {
       { force: true },
     )
     zentaoTestStore.saveResult(published.result)
+    zentao.replaceBug(published.bug)
     taskTestResult.value = {
       ...current,
       result: published.result,
@@ -4478,7 +5321,7 @@ async function publishTaskTestResultComment() {
       'notify',
       published.alreadyExists
         ? `Bug #${current.result.remoteId} 的测试说明已存在于禅道`
-        : `Bug #${current.result.remoteId} 的测试说明已同步到禅道`,
+        : `Bug #${current.result.remoteId} 的测试说明已同步，等待确认解决`,
     )
   } catch (error) {
     const failed = failedZentaoTestComment(current.result, error)
@@ -4547,7 +5390,8 @@ async function createAutomaticTestRepairTask(
     return
   }
   const title = zentaoTestRepairTitle(bug, result)
-  const prompt = zentaoTestRepairPrompt(bug, result)
+  const planProjects = testTask.zentaoPlanTask?.projects ?? []
+  const prompt = zentaoTestRepairPrompt(bug, result, planProjects)
   const shouldQueue = session.tasks.some(
     (task) => task.status === 'running' || task.status === 'queued',
   )
@@ -4560,11 +5404,21 @@ async function createAutomaticTestRepairTask(
   repairTask.displayPrompt = title
   repairTask.model = session.model || undefined
   repairTask.reasoningEffort = session.reasoningEffort || undefined
-  repairTask.accessMode = session.accessMode ?? 'workspace'
+  repairTask.accessMode =
+    planProjects.length > 1
+      ? 'full'
+      : session.accessMode ?? 'workspace'
   repairTask.zentaoBugId = bugId
   repairTask.zentaoBugIds = [bugId]
+  if (testTask.zentaoPlanTask) {
+    repairTask.zentaoPlanTask = {
+      ...testTask.zentaoPlanTask,
+      stage: 'solve',
+    }
+  }
   testTask.zentaoTestRepairTaskId = repairTask.id
   testTask.zentaoTestRepairTriggeredAt = new Date().toISOString()
+  await zentao.markBugFixing(bugId).catch(() => undefined)
   codex.persist()
 
   const cwd = session.cwd.trim().replace(/[\\/]+$/, '')
@@ -4689,6 +5543,15 @@ async function updateZentaoTestResult(task: CodexTask) {
         task.completedAt ?? new Date().toISOString(),
     }
     zentaoTestStore.saveResult(result)
+    let verificationStatusNote = ''
+    try {
+      await zentao.recordBugVerification(bugId, status)
+    } catch (error) {
+      verificationStatusNote =
+        `，但平台验证状态更新失败：${
+          error instanceof Error ? error.message : '请稍后重试'
+        }`
+    }
     task.zentaoTestResultSavedAt = new Date().toISOString()
     codex.persist()
     let noteSyncMessage = ''
@@ -4697,9 +5560,10 @@ async function updateZentaoTestResult(task: CodexTask) {
         const published =
           await publishZentaoTestResultComment(result)
         result = published.result
+        zentao.replaceBug(published.bug)
         noteSyncMessage = published.alreadyExists
           ? '，禅道中已有本次测试说明'
-          : '，测试说明已同步到禅道'
+          : '，测试说明已同步，等待确认解决'
       } catch (error) {
         result = failedZentaoTestComment(result, error)
         noteSyncMessage =
@@ -4711,7 +5575,8 @@ async function updateZentaoTestResult(task: CodexTask) {
     }
     if (
       taskSession &&
-      shouldAutoRepairZentaoTest(result)
+      shouldAutoRepairZentaoTest(result, task.status) &&
+      !task.zentaoPlanTask
     ) {
       await createAutomaticTestRepairTask(
         task,
@@ -4722,7 +5587,7 @@ async function updateZentaoTestResult(task: CodexTask) {
     }
     emit(
       'notify',
-      `Bug #${result.remoteId} 的 Codex 测试结果已生成${noteSyncMessage}`,
+      `Bug #${result.remoteId} 的 Codex 测试结果已生成${verificationStatusNote}${noteSyncMessage}`,
     )
   } catch (error) {
     emit(
@@ -4822,11 +5687,11 @@ async function updateZentaoResolution(task: CodexTask) {
       }
 
       try {
-        await zentao.resolveBug(bug.id, {
-          resolution: 'fixed',
+        await zentao.completeBugFix(bug.id, {
           solution,
           reason,
         })
+        await zentao.publishBugSolution(bug.id)
         pushedBugIds.add(bug.id)
         task.zentaoPushedBugIds = [...pushedBugIds]
         updatedCount += 1
@@ -4853,21 +5718,21 @@ async function updateZentaoResolution(task: CodexTask) {
       emit(
         'notify',
         isBatch
-          ? `${bugIds.length} 个 Bug 单的解决方案和问题原因已更新到禅道`
+          ? `${bugIds.length} 个 Bug 单的修复备注已上传，进入待验证`
           : `Bug #${
               zentao.bugs.find((item) => item.id === bugIds[0])
                 ?.remoteId ?? bugIds[0]
-            } 的解决方案和问题原因已更新到禅道`,
+            } 的修复备注已上传，进入待验证`,
       )
     }
   } catch (error) {
     task.zentaoPushError =
       error instanceof Error
         ? error.message
-        : '更新禅道 Bug 单失败'
+        : '上传修复备注失败'
     emit(
       'notify',
-      `更新禅道 Bug 单失败：${task.zentaoPushError}`,
+      `上传修复备注失败：${task.zentaoPushError}`,
     )
   } finally {
     savingBugTaskIds.delete(task.id)
@@ -4890,6 +5755,137 @@ function failTask(task: CodexTask, session: CodexSession, error: unknown) {
   emitUserTaskUpdate(task, session, 'failed')
   advanceTaskQueue(session, 'error')
   emit('notify', message)
+}
+
+function mcpToolWatchdogTimeout(toolName: string) {
+  return (
+    MCP_TOOL_WATCHDOG_TIMEOUTS[toolName] ??
+    MCP_TOOL_WATCHDOG_DEFAULT_MS
+  )
+}
+
+async function interruptStalledMcpTool(
+  session: CodexSession,
+  task: CodexTask,
+  activity: CodexActivity,
+  toolName: string,
+) {
+  const key = `${session.id}:${task.id}:${activity.id}`
+  if (stalledMcpActivityInterrupts.has(key)) return
+  stalledMcpActivityInterrupts.add(key)
+  const timeout = mcpToolWatchdogTimeout(toolName)
+  const completedAt = new Date().toISOString()
+  const message = `${toolName} 超过 ${formatNaturalDuration(
+    timeout,
+  )}没有返回结果，已自动中断本次 Codex 任务`
+  activity.status = 'failed'
+  activity.completedAt = completedAt
+  activity.output = [
+    activity.output.trim(),
+    `[WorkCove] ${message}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(-4000)
+  failTask(task, session, new Error(message))
+
+  try {
+    if (session.threadId && task.turnId) {
+      const result = await interruptCodexTurn(
+        session.threadId,
+        task.turnId,
+      )
+      if (result.forced) bridgeConnected.value = false
+    }
+  } catch {
+    // Local failure state is authoritative when the MCP call never returns.
+  } finally {
+    stalledMcpActivityInterrupts.delete(key)
+  }
+}
+
+function checkStalledMcpTools() {
+  const now = clockNow.value
+  for (const session of workspaceSessions.value) {
+    for (const task of session.tasks) {
+      if (task.status !== 'running') continue
+      const activity = task.activities.find(
+        (item) => item.type === 'tool' && item.status === 'running',
+      )
+      if (!activity) continue
+      const { name } = toolActivityInput(activity.detail)
+      const toolName = normalizedToolName(name)
+      if (
+        !toolName.startsWith('browser_') &&
+        toolName !== 'capability_set_update'
+      ) {
+        continue
+      }
+      const elapsed = Math.max(
+        0,
+        now - timeValue(activity.startedAt),
+      )
+      if (elapsed < mcpToolWatchdogTimeout(toolName)) continue
+      void interruptStalledMcpTool(
+        session,
+        task,
+        activity,
+        toolName,
+      )
+    }
+  }
+}
+
+async function recoverStalledCodexTask(
+  session: CodexSession,
+  task: CodexTask,
+  reason: 'startup' | 'inactive',
+) {
+  if (stalledCodexTaskIds.has(task.id)) return
+  stalledCodexTaskIds.add(task.id)
+  const timeout =
+    reason === 'startup'
+      ? CODEX_START_STALL_MS
+      : CODEX_ACTIVE_STALL_MS
+  const message =
+    reason === 'startup'
+      ? `Codex 在启动阶段超过 ${formatNaturalDuration(
+          timeout,
+        )}没有返回，已自动结束任务并释放队列`
+      : `Codex 超过 ${formatNaturalDuration(
+          timeout,
+        )}没有任何执行事件，已自动中断任务并释放队列`
+  try {
+    if (session.threadId && task.turnId) {
+      try {
+        const result = await interruptCodexTurn(
+          session.threadId,
+          task.turnId,
+        )
+        if (result.forced) bridgeConnected.value = false
+      } catch {
+        clearStaleCodexThread(session)
+      }
+    } else {
+      clearStaleCodexThread(session)
+    }
+    if (task.status === 'running') {
+      failTask(task, session, new Error(message))
+    }
+  } finally {
+    stalledCodexTaskIds.delete(task.id)
+  }
+}
+
+async function checkStalledCodexTasks() {
+  const now = clockNow.value
+  for (const session of workspaceSessions.value) {
+    for (const task of session.tasks) {
+      const reason = codexTaskStallReason(task, now)
+      if (!reason) continue
+      await recoverStalledCodexTask(session, task, reason)
+    }
+  }
 }
 
 function emitUserTaskUpdate(
@@ -5043,6 +6039,18 @@ function canSteerQueuedTask(task: CodexTask) {
 }
 
 function mergeQueuedTaskContext(target: CodexTask, source: CodexTask) {
+  if (source.developmentResources?.length) {
+    const resources = new Map(
+      (target.developmentResources ?? []).map((resource) => [
+        resource.key,
+        resource,
+      ]),
+    )
+    source.developmentResources.forEach((resource) => {
+      resources.set(resource.key, { ...resource })
+    })
+    target.developmentResources = [...resources.values()]
+  }
   const bugIds = [
     ...new Set([
       ...(target.zentaoBugIds ?? []),
@@ -5133,6 +6141,22 @@ async function steerQueuedTask(task: CodexTask) {
     scrollToLatest()
     emit('notify', '排队消息已引导到当前任务')
   } catch (error) {
+    if (
+      session &&
+      target &&
+      codexTurnIsNoLongerActive(error)
+    ) {
+      finishInactiveRunningTask(
+        session,
+        target,
+        '原任务已结束，继续消息已改为新任务执行',
+      )
+      if (codexThreadIsMissing(error)) {
+        clearStaleCodexThread(session)
+      }
+      advanceTaskQueue(session)
+      return
+    }
     emit(
       'notify',
       error instanceof Error ? error.message : '引导排队任务失败',
@@ -5152,7 +6176,7 @@ async function openQueuedTaskInNewChat(task: CodexTask) {
     (item) => item.id === task.id,
   )
   if (taskIndex < 0) return
-  const title = (task.displayPrompt || task.prompt)
+  const title = codexTaskDisplayText(task, '排队消息')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 40)
@@ -5207,8 +6231,11 @@ function resumeQueuedSessions() {
 async function executeTask(
   session: CodexSession,
   task: CodexTask,
+  retryWithNewThread = true,
 ) {
+  if (executingCodexTaskIds.has(task.id)) return
   if (task.status !== 'queued' && task.status !== 'running') return
+  executingCodexTaskIds.add(task.id)
 
   const startedAt = new Date().toISOString()
   task.status = 'running'
@@ -5238,6 +6265,7 @@ async function executeTask(
             ? task.developmentBranch ?? ''
             : '',
         )
+    await alignSessionThreadWithEngine(session)
     let threadId = session.threadId
     const accessMode: CodexAccessMode =
       task.accessMode ??
@@ -5246,26 +6274,37 @@ async function executeTask(
     const sandboxMode: CodexSandboxMode =
       accessMode === 'full' ? 'danger-full-access' : 'workspace-write'
     if (!threadId) {
-      const started = await startCodexThread({
-        cwd: session.cwd || undefined,
-        sandbox: sandboxMode,
-      })
-      threadId = started.thread.id
-      session.threadId = threadId
-      resumedThreads.add(threadId)
-      threadSandboxModes.set(threadId, sandboxMode)
-      bridgeConnected.value = true
+      threadId = await startCodexSessionThread(session, sandboxMode)
     } else {
       if (
         !resumedThreads.has(threadId) ||
         threadSandboxModes.get(threadId) !== sandboxMode
       ) {
-        await resumeCodexThread(threadId, {
-          cwd: session.cwd || undefined,
-          sandbox: sandboxMode,
-        })
-        resumedThreads.add(threadId)
-        threadSandboxModes.set(threadId, sandboxMode)
+        let resumePromise = threadResumePromises.get(threadId)
+        if (!resumePromise) {
+          resumePromise = resumeCodexThread(threadId, {
+            cwd: session.cwd || undefined,
+            sandbox: sandboxMode,
+          })
+            .then(() => {
+              resumedThreads.add(threadId)
+              threadSandboxModes.set(threadId, sandboxMode)
+            })
+            .finally(() => {
+              threadResumePromises.delete(threadId)
+            })
+          threadResumePromises.set(threadId, resumePromise)
+        }
+        try {
+          await resumePromise
+        } catch (error) {
+          if (!codexResumeNeedsNewThread(error)) throw error
+          threadId = await startCodexSessionThread(session, sandboxMode)
+          emit(
+            'notify',
+            '当前 Codex 会话正被其他客户端使用，已自动开启新会话继续执行',
+          )
+        }
         bridgeConnected.value = true
       }
     }
@@ -5287,6 +6326,7 @@ async function executeTask(
       ),
       model: task.model || session.model || undefined,
       effort: task.reasoningEffort || session.reasoningEffort || undefined,
+      sandbox: sandboxMode,
       writableRoots:
         accessMode === 'workspace' &&
         task.zentaoTestEvidenceDirectory
@@ -5297,9 +6337,164 @@ async function executeTask(
     transientTaskPrompts.delete(task.id)
     codex.persist()
   } catch (error) {
+    if (retryWithNewThread && codexResumeNeedsNewThread(error)) {
+      clearStaleCodexThread(session)
+      task.turnId = ''
+      task.status = 'running'
+      task.error = ''
+      task.completedAt = null
+      task.responseStreaming = false
+      codex.touchSession(session)
+      codex.persist()
+      emit(
+        'notify',
+        'Codex 原会话已失效，正在自动创建新会话继续执行',
+      )
+      executingCodexTaskIds.delete(task.id)
+      await executeTask(session, task, false)
+      return
+    }
     transientTaskPrompts.delete(task.id)
     failTask(task, session, error)
+  } finally {
+    executingCodexTaskIds.delete(task.id)
   }
+}
+
+async function startCodexSessionThread(
+  session: CodexSession,
+  sandboxMode: CodexSandboxMode,
+) {
+  const started = await startCodexThread({
+    cwd: session.cwd || undefined,
+    sandbox: sandboxMode,
+  })
+  const threadId = started.thread.id
+  session.threadId = threadId
+  resumedThreads.add(threadId)
+  threadSandboxModes.set(threadId, sandboxMode)
+  bridgeConnected.value = true
+  return threadId
+}
+
+function codexSessionIsBusy(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.status === 409 ||
+      error.code === 'CODEX_SESSION_BUSY')
+  )
+}
+
+function codexErrorContains(error: unknown, values: string[]) {
+  const message =
+    error instanceof Error ? error.message.toLocaleLowerCase('en-US') : ''
+  return values.some((value) => message.includes(value))
+}
+
+function codexTurnIsNoLongerActive(error: unknown) {
+  return (
+    (error instanceof ApiError &&
+      error.code === 'CODEX_TURN_INACTIVE') ||
+    codexErrorContains(error, [
+      'no active turn to steer',
+      'thread not found',
+      'session not found',
+    ])
+  )
+}
+
+function codexThreadIsMissing(error: unknown) {
+  return codexErrorContains(error, [
+    'thread not found',
+    'session not found',
+  ])
+}
+
+function codexSessionNeedsNewThread(error: unknown) {
+  return codexSessionIsBusy(error) ||
+    codexThreadIsMissing(error) ||
+    (error instanceof ApiError &&
+      error.code === 'CODEX_TURN_INACTIVE')
+}
+
+function codexResumeNeedsNewThread(error: unknown) {
+  return codexSessionNeedsNewThread(error) ||
+    codexErrorContains(error, [
+      'thread/resume',
+      'failed to resume',
+      'resume thread',
+    ])
+}
+
+function clearStaleCodexThread(session: CodexSession) {
+  const staleThreadId = session.threadId
+  session.threadId = ''
+  if (!staleThreadId) return
+  resumedThreads.delete(staleThreadId)
+  threadSandboxModes.delete(staleThreadId)
+  threadResumePromises.delete(staleThreadId)
+}
+
+function threadMatchesAgentEngine(
+  threadId: string,
+  engine: AgentEngineId,
+) {
+  if (engine === 'claude-code') return threadId.startsWith('claude-')
+  if (engine === 'dsh') return threadId.startsWith('dsh-')
+  return (
+    !threadId.startsWith('claude-') &&
+    !threadId.startsWith('dsh-')
+  )
+}
+
+async function alignSessionThreadWithEngine(session: CodexSession) {
+  if (!session.threadId) return
+  try {
+    const status = await getCodexStatus()
+    activeAgentEngine.value = status.engine ?? 'codex'
+  } catch {
+    // Keep the last known engine; a real request failure will surface.
+  }
+  if (threadMatchesAgentEngine(session.threadId, activeAgentEngine.value)) {
+    return
+  }
+  const engineLabel =
+    activeAgentEngine.value === 'claude-code'
+      ? 'Claude Code'
+      : activeAgentEngine.value === 'dsh'
+        ? 'DSH'
+        : 'Codex'
+  clearStaleCodexThread(session)
+  codex.persist()
+  emit(
+    'notify',
+    `执行引擎已切换为 ${engineLabel}，当前会话将自动创建兼容的新执行上下文`,
+  )
+}
+
+function finishInactiveRunningTask(
+  session: CodexSession,
+  task: CodexTask,
+  message: string,
+) {
+  if (task.status !== 'running') return
+  const completedAt = new Date().toISOString()
+  task.status = 'completed'
+  task.responseStreaming = false
+  stopTimelineStreaming(task, completedAt)
+  task.completedAt = completedAt
+  task.lastActivityAt = completedAt
+  task.durationMs = Math.max(
+    0,
+    new Date(completedAt).getTime() -
+      new Date(task.startedAt).getTime(),
+  )
+  task.error = ''
+  if (session.activeTaskId === task.id) session.activeTaskId = ''
+  codex.touchSession(session)
+  codex.persist()
+  emitUserTaskUpdate(task, session, 'completed')
+  emit('notify', message)
 }
 
 function removeQueuedTask(task: CodexTask) {
@@ -5328,6 +6523,8 @@ async function sendUserTaskBatch(
 ) {
   const shouldQueue =
     Boolean(runningTask.value) || queuedTasks.value.length > 0
+  const taskResources =
+    developmentResourceContexts(developmentResources)
   const createdTasks: CodexTask[] = []
   for (const [index, userTask] of tasks.entries()) {
     let prompt = userTaskPrompt(userTask, userText)
@@ -5357,6 +6554,9 @@ async function sendUserTaskBatch(
           taskAttachments,
         )
     if (!task) continue
+    if (taskResources.length > 0) {
+      task.developmentResources = taskResources
+    }
     task.userTaskId = userTask.id
     task.displayPrompt = `任务：${userTask.title}`
     task.model = session.model || selectedModel.value || undefined
@@ -5428,8 +6628,6 @@ async function sendMessage() {
   const testEvidenceDirectory =
     composerTestEvidenceDirectory.value
   const testEnvironment = composerTestEnvironment.value
-  const testUsername = composerTestUsername.value
-  const testPassword = composerTestPassword.value
   const testBug = testBugId
     ? linkedBugs.find((bug) => bug.id === testBugId) ?? null
     : null
@@ -5437,9 +6635,7 @@ async function sendMessage() {
     testBug &&
       testRunId &&
       testEvidenceDirectory &&
-      testEnvironment &&
-      testUsername &&
-      testPassword,
+      testEnvironment,
   )
   if (testBugId && !testBug) {
     emit('notify', '测试 Bug 已不在当前列表中，请重新发起测试')
@@ -5491,8 +6687,8 @@ async function sendMessage() {
           testEvidenceDirectory,
           text,
           testEnvironment as TestEnvironment,
-          testUsername,
-          testPassword,
+          pendingPlanTask.value?.projects ?? [],
+          composerTestDeploymentHandledByCodex.value,
         )
       : linkedBugs.length > 0
       ? bugTaskPrompt(linkedBugs, text)
@@ -5522,13 +6718,7 @@ async function sendMessage() {
       requestedDevelopmentBranch,
     )
   }
-  const persistedTaskPrompt = isTestTask
-    ? redactTestEnvironmentCredentials(
-        taskPrompt,
-        testUsername,
-        testPassword,
-      )
-    : taskPrompt
+  const persistedTaskPrompt = taskPrompt
   const titleSource =
     userTask
       ? `任务：${userTask.title}`
@@ -5563,14 +6753,41 @@ async function sendMessage() {
         taskAttachmentMetadata,
       )
   if (!task) return
+  if (note) {
+    task.workNoteId = note.id
+    task.workNoteTitle = note.title
+  }
+  if (developmentResources.length > 0) {
+    task.developmentResources =
+      developmentResourceContexts(developmentResources)
+  }
+  if (pendingPrefillNonce.value !== null) {
+    codex.acknowledgePrefillRequest(pendingPrefillNonce.value)
+    pendingPrefillNonce.value = null
+  }
   pendingInternalPrompt.value = null
+  const planTask = pendingPlanTask.value
+  const automationCase = pendingAutomationCase.value
+  if (pendingPlanTask.value) {
+    task.zentaoPlanTask = { ...pendingPlanTask.value }
+    pendingPlanTask.value = null
+  }
+  if (automationCase) {
+    task.zentaoAutomationCase = { ...automationCase }
+    pendingAutomationCase.value = null
+  }
   if (isTestTask) {
     transientTaskPrompts.set(task.id, taskPrompt)
   }
   task.model = session.model || selectedModel.value || undefined
   task.reasoningEffort =
     session.reasoningEffort || selectedEffort.value || undefined
-  task.accessMode = session.accessMode ?? 'workspace'
+  task.accessMode =
+    automationCase
+      ? 'workspace'
+      : (planTask?.projects.length ?? 0) > 1
+      ? 'full'
+      : session.accessMode ?? 'workspace'
   if (!composerCodeReviewId.value) {
     task.gitBranchMode = requestedDevelopmentBranch
       ? 'create'
@@ -5603,6 +6820,9 @@ async function sendMessage() {
     task.zentaoTestEnvironmentUrl = testEnvironment?.url
     task.displayPrompt =
       `Codex 测试：Bug #${testBug.remoteId} · ${testBug.title}`
+  } else if (automationCase) {
+    task.displayPrompt =
+      `开发自动化用例：Bug #${automationCase.bugRemoteId} · ${automationCase.bugTitle}`
   } else if (linkedBugs.length > 0) {
     task.zentaoBugId = linkedBugs[0].id
     task.zentaoBugIds = linkedBugs.map((bug) => bug.id)
@@ -5616,7 +6836,7 @@ async function sendMessage() {
             '',
             displayText,
           ].join('\n')
-        : text
+        : displayText
   } else if (note && !text) {
     task.displayPrompt = `速记：${note.title}`
   } else if (developmentResources.length > 0 && !text) {
@@ -5868,6 +7088,9 @@ function jumpToTaskExecution(task: CodexTask) {
 watch(
   () => auth.email,
   (email) => {
+    projectOrderByWorkspace.value = email
+      ? loadCodexProjectOrder(email)
+      : {}
     clearPendingDevelopmentBranch()
     selectedBuiltinMcpIds.value = []
     codex.load(email)
@@ -5970,11 +7193,31 @@ watch(
   () => zentao.codexPrefillRequest,
   (request) => {
     if (!request) return
-    ensureWorkspaceSession()
+    const singleBug =
+      request.bugs.length === 1 ? request.bugs[0] : null
+    if (singleBug) {
+      openOrCreateZentaoBugSession(
+        singleBug,
+        '',
+        `Bug #${singleBug.remoteId}`,
+      )
+    } else {
+      ensureWorkspaceSession()
+    }
     composerBugIds.value = [...request.bugIds]
+    composerExternalBugs.value = [...(request.bugs ?? [])]
     clearComposerTestTarget()
+    void hydratePrefillAttachments(request.attachments ?? [])
     selectedUserTaskIds.value = []
-    draft.value = request.prompt
+    const displayPrompt = request.displayPrompt?.trim() || ''
+    pendingInternalPrompt.value =
+      displayPrompt && displayPrompt !== request.prompt.trim()
+        ? {
+            prompt: request.prompt,
+            displayPrompt,
+          }
+        : null
+    draft.value = displayPrompt || request.prompt
     zentao.clearCodexPrefillRequest()
     void nextTick(() => {
       resizeComposer()
@@ -5990,22 +7233,71 @@ watch(
   () => zentao.codexTestPrefillRequest,
   (request) => {
     if (!request) return
-    ensureWorkspaceSession()
+    const requestedCwd = typeof request.cwd === 'string'
+      ? request.cwd.trim().replace(/[\\/]+$/, '')
+      : ''
+    if (request.sessionId) {
+      const requestedSession = codex.sessions.find(
+        (session) =>
+          session.id === request.sessionId &&
+          session.workspaceId === workspaces.activeWorkspaceId,
+      )
+      if (requestedSession) {
+        codex.selectSession(requestedSession.id)
+      } else {
+        codex.createSession(
+          workspaces.activeWorkspaceId,
+          requestedCwd,
+        )
+      }
+    } else if (request.bug) {
+      openOrCreateZentaoBugSession(
+        request.bug,
+        requestedCwd,
+        `Codex 测试 Bug #${request.bug.remoteId}`,
+      )
+    } else if (requestedCwd) {
+      const projectSession = [...workspaceSessions.value]
+        .filter(
+          (item) =>
+            item.cwd.trim().replace(/[\\/]+$/, '') === requestedCwd,
+        )
+        .sort(
+          (left, right) =>
+            new Date(right.updatedAt).getTime() -
+            new Date(left.updatedAt).getTime(),
+        )[0]
+      if (projectSession) codex.selectSession(projectSession.id)
+      else {
+        codex.createSession(
+          workspaces.activeWorkspaceId,
+          requestedCwd,
+        )
+      }
+      rememberPreferredWorkingDirectory(requestedCwd)
+    } else {
+      ensureWorkspaceSession()
+    }
     composerBugIds.value = [request.bugId]
+    composerExternalBugs.value = request.bug ? [request.bug] : []
     composerTestBugId.value = request.bugId
     composerTestRunId.value = request.runId
     composerTestEvidenceDirectory.value =
       request.evidenceDirectory
     composerTestEnvironment.value = request.environment
-    composerTestUsername.value = request.username
-    composerTestPassword.value = request.password
+    composerTestDeploymentHandledByCodex.value =
+      request.deploymentHandledByCodex === true
     selectedNoteId.value = ''
     selectedUserTaskIds.value = []
     selectedDevelopmentResources.value = []
-    selectedBuiltinMcpIds.value = []
+    selectedBuiltinMcpIds.value = ['workcove_browser']
+    pendingPlanTask.value = request.planTask ?? null
+    pendingAutomationCase.value = null
+    pendingCodeReviewAutoSend.value = request.autoSend === true
+    pendingInternalPrompt.value = null
     draft.value = [
       `请在测试环境「${request.environment.name}」验证这个 Bug 是否已经修复。`,
-      '发送后会附上该环境的访问地址和本次登录信息，并生成测试结果和截图。',
+      '发送后会自动使用内置浏览器，并从密码库匹配登录信息后生成测试结果和截图。',
     ].join('\n')
     zentao.clearCodexTestPrefillRequest()
     void nextTick(() => {
@@ -6013,6 +7305,7 @@ watch(
       composer.value?.focus()
       const length = draft.value.length
       composer.value?.setSelectionRange(length, length)
+      schedulePendingCodeReviewSend()
     })
   },
   { immediate: true },
@@ -6032,7 +7325,21 @@ watch(
       rawRequestedCwd === '/'
         ? rawRequestedCwd
         : rawRequestedCwd.replace(/[\\/]+$/, '')
-    if (requestedCwd) {
+    if (request.sessionId) {
+      const requestedSession = codex.sessions.find(
+        (session) =>
+          session.id === request.sessionId &&
+          session.workspaceId === workspaces.activeWorkspaceId,
+      )
+      if (requestedSession) {
+        codex.selectSession(requestedSession.id)
+      } else {
+        codex.createSession(
+          request.workspaceId,
+          requestedCwd,
+        )
+      }
+    } else if (requestedCwd) {
       const projectSession = [...workspaceSessions.value]
         .filter((item) => {
           const path = item.cwd.trim()
@@ -6054,6 +7361,15 @@ watch(
       ensureWorkspaceSession()
     }
     if (requestedCwd) rememberPreferredWorkingDirectory(requestedCwd)
+    if (
+      request.accessMode &&
+      activeSession.value &&
+      activeSession.value.accessMode !== request.accessMode
+    ) {
+      activeSession.value.accessMode = request.accessMode
+      codex.touchSession(activeSession.value)
+      codex.persist()
+    }
     selectedUserTaskIds.value = [
       ...new Set([
         ...(request.userTaskIds ?? []),
@@ -6075,10 +7391,32 @@ watch(
         }),
       )
     }
-    draft.value = request.prompt
-    selectedNoteId.value = ''
+    const displayPrompt =
+      request.displayPrompt?.trim() ||
+      request.codeReviewTitle?.trim() ||
+      ''
+    pendingInternalPrompt.value =
+      displayPrompt && displayPrompt !== request.prompt.trim()
+        ? {
+            prompt: request.prompt,
+            displayPrompt,
+          }
+        : null
+    draft.value = displayPrompt || request.prompt
+    const requestedNoteId = request.noteId?.trim() ?? ''
+    selectedNoteId.value =
+      requestedNoteId &&
+      noteStore.notes.some(
+        (note) =>
+          note.id === requestedNoteId &&
+          note.workspaceId === request.workspaceId,
+      )
+        ? requestedNoteId
+        : ''
     selectedDevelopmentResources.value = []
     selectedBuiltinMcpIds.value = []
+    pendingPlanTask.value = request.planTask ?? null
+    pendingAutomationCase.value = request.automationCase ?? null
     composerBugIds.value = []
     clearComposerTestTarget()
     composerCodeReviewId.value = request.codeReviewId ?? ''
@@ -6088,7 +7426,7 @@ watch(
       request.codeReviewTitle ?? ''
     clearPendingDevelopmentBranch()
     pendingCodeReviewAutoSend.value = request.autoSend === true
-    codex.clearPrefillRequest()
+    pendingPrefillNonce.value = request.nonce
     void nextTick(() => {
       resizeComposer()
       composer.value?.focus()
@@ -6107,6 +7445,31 @@ watch(usageRange, () => {
 watch(workspaceSessions, () => {
   ensureWorkspaceSession()
 })
+
+watch(
+  [
+    () =>
+      codex.sessions
+        .flatMap((taskSession) =>
+          taskSession.tasks.map((task) =>
+            [
+              taskSession.workspaceId,
+              task.id,
+              task.status,
+              task.workNoteId ?? '',
+              task.workNoteResolvedAt ?? '',
+            ].join(':'),
+          ),
+        )
+        .join('|'),
+    () =>
+      noteStore.notes
+        .map((note) => `${note.id}:${note.resolved}`)
+        .join('|'),
+  ],
+  resolveCompletedWorkNotes,
+  { immediate: true },
+)
 
 watch(
   () =>
@@ -6188,10 +7551,13 @@ onMounted(async () => {
   stopCodexEvents = subscribeCodexEvents(handleCodexEvent)
   clockTimer = window.setInterval(() => {
     clockNow.value = Date.now()
+    checkStalledMcpTools()
+    void checkStalledCodexTasks()
   }, 1000)
   scrollToLatest(true)
   try {
     const status = await getCodexStatus()
+    activeAgentEngine.value = status.engine ?? 'codex'
     bridgeReady.value = status.available
     bridgeConnected.value = status.connected
     bridgeExecutable.value = status.executable
@@ -6201,6 +7567,7 @@ onMounted(async () => {
       )
     } else {
       resumeQueuedSessions()
+      void checkStalledCodexTasks()
     }
     if (status.available) {
       void loadModels()
@@ -6227,8 +7594,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', closeSessionContextMenu)
   stopCodexEvents?.()
   clearPendingAttachments()
+  closeImageAttachmentPreview()
   if (persistTimer) window.clearTimeout(persistTimer)
   if (clockTimer) window.clearInterval(clockTimer)
+  if (copiedTaskTimer) window.clearTimeout(copiedTaskTimer)
   for (const timer of scheduledZentaoSaveTimers.values()) {
     window.clearTimeout(timer)
   }
@@ -6420,7 +7789,6 @@ onBeforeUnmount(() => {
                       codex.activeSessionId !== session.id &&
                       sessionPreview(session)
                     "
-                    :title="sessionPreview(session)"
                   >
                     {{ sessionPreview(session) }}
                   </small>
@@ -6506,16 +7874,37 @@ onBeforeUnmount(() => {
               v-for="group in projectSessionGroups"
               :key="group.key"
               class="codex-project-group"
+              :class="{
+                'codex-project-group--dragging':
+                  draggingProjectKey === group.key,
+                'codex-project-group--drop-target':
+                  projectDropTargetKey === group.key &&
+                  draggingProjectKey !== group.key,
+              }"
             >
               <button
                 class="codex-project-row"
                 type="button"
-                :title="group.path || '未关联工作目录'"
+                draggable="true"
+                :title="`${group.path || '未关联工作目录'}；拖拽调整项目顺序`"
                 :aria-expanded="
                   !collapsedProjectKeys.includes(group.key)
                 "
                 @click="toggleProjectGroup(group.key)"
+                @dragstart="
+                  startProjectDrag($event, group.key)
+                "
+                @dragover="
+                  dragProjectOver($event, group.key)
+                "
+                @drop="dropProject($event, group.key)"
+                @dragend="resetProjectDrag"
               >
+                <GripVertical
+                  class="codex-project-row__drag"
+                  :size="12"
+                  aria-hidden="true"
+                />
                 <Folder :size="14" />
                 <span>{{ group.label }}</span>
                 <ChevronDown
@@ -6648,11 +8037,8 @@ onBeforeUnmount(() => {
           </button>
           <div>
             <h2>{{ activeSession?.title || assistantDisplayName }}</h2>
-            <p>
-              {{ activeSession?.tasks.length ?? 0 }} 个任务
-              <span v-if="activeSession?.status === 'running'">
-                · {{ runningTaskProgressLabel }}
-              </span>
+            <p :title="activeSessionStatusSummary">
+              {{ activeSessionStatusSummary }}
             </p>
           </div>
         </div>
@@ -6667,6 +8053,16 @@ onBeforeUnmount(() => {
             <ListChecks :size="15" />
             <span>任务</span>
             <small>{{ activeSession?.tasks.length ?? 0 }}</small>
+          </button>
+          <button
+            class="codex-task-trigger"
+            type="button"
+            aria-label="打开已归档的对话"
+            @click="archiveDialogOpen = true"
+          >
+            <Archive :size="15" />
+            <span>归档</span>
+            <small>{{ archivedSessions.length }}</small>
           </button>
         </div>
       </header>
@@ -6714,9 +8110,39 @@ onBeforeUnmount(() => {
           >
             <div class="codex-user-turn">
               <div class="codex-user-message">
-                <p v-if="task.displayPrompt || task.prompt">
-                  {{ task.displayPrompt || task.prompt }}
+                <p>
+                  <template
+                    v-for="(segment, index) in codexTaskTextSegments(task)"
+                    :key="`${segment.kind}-${segment.remoteId ?? ''}-${index}`"
+                  >
+                    <button
+                      v-if="segment.kind === 'bug'"
+                      class="codex-inline-bug-link"
+                      type="button"
+                      :title="`打开禅道 ${segment.text}`"
+                      @click.stop="
+                        openZentaoBugReference(segment.remoteId ?? '')
+                      "
+                    >
+                      {{ segment.text }}
+                    </button>
+                    <template v-else>{{ segment.text }}</template>
+                  </template>
                 </p>
+                <button
+                  v-if="task.workNoteId"
+                  class="codex-message-work-note"
+                  type="button"
+                  :title="`打开速记：${task.workNoteTitle || '未命名速记'}`"
+                  @click.stop="openWorkNote(task.workNoteId)"
+                >
+                  <NotebookPen :size="13" aria-hidden="true" />
+                  <span>
+                    <strong>速记</strong>
+                    {{ task.workNoteTitle || '未命名速记' }}
+                  </span>
+                  <ArrowUpRight :size="12" aria-hidden="true" />
+                </button>
                 <div
                   v-if="task.developmentBranch"
                   class="codex-user-branch"
@@ -6729,42 +8155,136 @@ onBeforeUnmount(() => {
                   v-if="task.attachments?.length"
                   class="codex-message-attachments"
                 >
-                  <span
+                  <template
                     v-for="attachment in task.attachments"
                     :key="attachment.id"
                   >
-                    <FileImage
+                    <button
                       v-if="attachment.kind === 'image'"
-                      :size="13"
-                    />
-                    <FileText v-else :size="13" />
-                    <span :title="attachment.name">{{ attachment.name }}</span>
-                    <small>{{ formatFileSize(attachment.size) }}</small>
+                      class="codex-message-attachment codex-message-attachment--image"
+                      type="button"
+                      :title="`预览 ${attachment.name}`"
+                      @click.stop="
+                        openImageAttachmentPreview(attachment)
+                      "
+                    >
+                      <FileImage :size="13" />
+                      <span :title="attachment.name">
+                        {{ attachment.name }}
+                      </span>
+                      <small>{{ formatFileSize(attachment.size) }}</small>
+                    </button>
+                    <span
+                      v-else
+                      class="codex-message-attachment"
+                      :title="attachment.name"
+                    >
+                      <FileText :size="13" />
+                      <span>{{ attachment.name }}</span>
+                      <small>{{ formatFileSize(attachment.size) }}</small>
+                    </span>
+                  </template>
+                </div>
+                <div
+                  v-if="codexTaskResources(task).length"
+                  class="codex-message-resources"
+                >
+                  <span class="codex-message-resources__label">
+                    <Wrench :size="12" aria-hidden="true" />
+                    关联资源
                   </span>
+                  <div class="codex-message-resources__list">
+                    <span
+                      v-for="resource in codexTaskResources(task)"
+                      :key="resource.key"
+                      class="codex-message-resource"
+                      :title="resource.meta"
+                    >
+                      <component
+                        :is="developmentResourceIcon(resource.kind)"
+                        :size="12"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <strong>{{ resource.name }}</strong>
+                        <small>
+                          {{ developmentResourceKindLabel(resource.kind) }}
+                          · {{ resource.meta }}
+                        </small>
+                      </span>
+                    </span>
+                  </div>
                 </div>
                 <time>{{ formatTime(task.startedAt) }}</time>
               </div>
-              <button
-                class="codex-user-note"
-                :class="{
-                  'codex-user-note--saved': taskNoteExists(task),
-                }"
-                type="button"
-                :disabled="taskNoteExists(task)"
-                :title="
-                  taskNoteExists(task)
-                    ? '该任务已在速记中'
-                    : '记录问题并标记为待验证'
-                "
-                @click="addTaskToNotes(task)"
-              >
-                <NotebookPen :size="12" />
-                {{
-                  taskNoteExists(task)
-                    ? '已加入速记'
-                    : '加入速记'
-                }}
-              </button>
+              <div class="codex-user-actions">
+                <button
+                  class="codex-user-action"
+                  type="button"
+                  :disabled="!canReplayTask(task)"
+                  :title="
+                    task.status === 'running'
+                      ? '当前任务仍在执行'
+                      : task.status === 'queued'
+                        ? '任务正在排队'
+                        : '重新执行这条消息'
+                  "
+                  @click="replayTask(task)"
+                >
+                  <UiFidgetSpinner
+                    v-if="replayingTaskId === task.id"
+                    :size="12"
+                  />
+                  <RotateCcw v-else :size="12" />
+                  {{
+                    replayingTaskId === task.id
+                      ? '正在执行'
+                      : '重新执行'
+                  }}
+                </button>
+                <button
+                  class="codex-user-action"
+                  type="button"
+                  :title="
+                    copiedTaskId === task.id
+                      ? '已复制到剪贴板'
+                      : '复制这条消息'
+                  "
+                  @click="copyTaskPrompt(task)"
+                >
+                  <Check
+                    v-if="copiedTaskId === task.id"
+                    :size="12"
+                  />
+                  <Copy v-else :size="12" />
+                  {{
+                    copiedTaskId === task.id
+                      ? '已复制'
+                      : '复制'
+                  }}
+                </button>
+                <button
+                  class="codex-user-action"
+                  :class="{
+                    'codex-user-note--saved': taskNoteExists(task),
+                  }"
+                  type="button"
+                  :disabled="taskNoteExists(task)"
+                  :title="
+                    taskNoteExists(task)
+                      ? '该任务已在速记中'
+                      : '记录问题并标记为待验证'
+                  "
+                  @click="addTaskToNotes(task)"
+                >
+                  <NotebookPen :size="12" />
+                  {{
+                    taskNoteExists(task)
+                      ? '已加入速记'
+                      : '加入速记'
+                  }}
+                </button>
+              </div>
             </div>
 
             <div
@@ -6785,7 +8305,25 @@ onBeforeUnmount(() => {
                       <CornerDownRight :size="11" aria-hidden="true" />
                       引导
                     </span>
-                    <p>{{ entry.text }}</p>
+                    <p>
+                      <template
+                        v-for="(segment, index) in codexTextSegments(entry.text)"
+                        :key="`${segment.kind}-${segment.remoteId ?? ''}-${index}`"
+                      >
+                        <button
+                          v-if="segment.kind === 'bug'"
+                          class="codex-inline-bug-link"
+                          type="button"
+                          :title="`打开禅道 ${segment.text}`"
+                          @click.stop="
+                            openZentaoBugReference(segment.remoteId ?? '')
+                          "
+                        >
+                          {{ segment.text }}
+                        </button>
+                        <template v-else>{{ segment.text }}</template>
+                      </template>
+                    </p>
                     <time>{{ formatTime(entry.createdAt) }}</time>
                   </div>
                 </div>
@@ -6846,10 +8384,7 @@ onBeforeUnmount(() => {
                               <small
                                 v-if="activity.status === 'running'"
                               >
-                                <LoaderCircle
-                                  class="codex-spin"
-                                  :size="12"
-                                />
+                                <UiFidgetSpinner :size="12" />
                                 {{ activityElapsedLabel(activity) }}
                               </small>
                               <small
@@ -6916,10 +8451,7 @@ onBeforeUnmount(() => {
                               <small
                                 v-if="activity.status === 'running'"
                               >
-                                <LoaderCircle
-                                  class="codex-spin"
-                                  :size="12"
-                                />
+                                <UiFidgetSpinner :size="12" />
                                 {{ activityElapsedLabel(activity) }}
                               </small>
                               <small
@@ -6976,10 +8508,7 @@ onBeforeUnmount(() => {
                           <small
                             v-if="child.activity.status === 'running'"
                           >
-                            <LoaderCircle
-                              class="codex-spin"
-                              :size="12"
-                            />
+                            <UiFidgetSpinner :size="12" />
                             {{ activityElapsedLabel(child.activity) }}
                           </small>
                           <small
@@ -7008,7 +8537,28 @@ onBeforeUnmount(() => {
                           <header>
                             {{ activityPanelLabel(child.activity) }}
                           </header>
-                          <pre>{{ activityPanelBody(child.activity) }}</pre>
+                          <button
+                            v-if="
+                              child.activity.type === 'imageView'
+                            "
+                            class="codex-activity__image"
+                            type="button"
+                            :title="child.activity.detail"
+                            @click="openLocalImagePreview(child.activity)"
+                          >
+                            <Images :size="15" aria-hidden="true" />
+                            <span>
+                              {{
+                                pathBasename(
+                                  child.activity.detail,
+                                )
+                              }}
+                            </span>
+                            <small>预览图片</small>
+                          </button>
+                          <pre v-else>{{
+                            activityPanelBody(child.activity)
+                          }}</pre>
                         </section>
                       </details>
                     </template>
@@ -7124,6 +8674,7 @@ onBeforeUnmount(() => {
                     v-if="entry.text"
                     class="codex-markdown"
                     v-html="renderMarkdown(entry.text)"
+                    @click="handleMarkdownClick"
                   />
                   <span
                     v-if="entry.streaming"
@@ -7174,10 +8725,7 @@ onBeforeUnmount(() => {
                           {{ activityLabel(activity) }}
                         </span>
                         <small v-if="activity.status === 'running'">
-                          <LoaderCircle
-                            class="codex-spin"
-                            :size="12"
-                          />
+                          <UiFidgetSpinner :size="12" />
                           {{ activityElapsedLabel(activity) }}
                         </small>
                         <small v-else-if="activity.status === 'failed'">
@@ -7236,10 +8784,7 @@ onBeforeUnmount(() => {
                         </span>
                         <span>{{ activityLabel(activity) }}</span>
                         <small v-if="activity.status === 'running'">
-                          <LoaderCircle
-                            class="codex-spin"
-                            :size="12"
-                          />
+                          <UiFidgetSpinner :size="12" />
                           {{ activityElapsedLabel(activity) }}
                         </small>
                         <small v-else-if="activity.status === 'failed'">
@@ -7278,7 +8823,7 @@ onBeforeUnmount(() => {
                     </span>
                     <span>{{ activityLabel(entry.activity) }}</span>
                     <small v-if="entry.activity.status === 'running'">
-                      <LoaderCircle class="codex-spin" :size="12" />
+                      <UiFidgetSpinner :size="12" />
                       {{ activityElapsedLabel(entry.activity) }}
                     </small>
                     <small v-else-if="entry.activity.status === 'failed'">
@@ -7303,7 +8848,22 @@ onBeforeUnmount(() => {
                     <header>
                       {{ activityPanelLabel(entry.activity) }}
                     </header>
-                    <pre>{{ activityPanelBody(entry.activity) }}</pre>
+                    <button
+                      v-if="entry.activity.type === 'imageView'"
+                      class="codex-activity__image"
+                      type="button"
+                      :title="entry.activity.detail"
+                      @click="openLocalImagePreview(entry.activity)"
+                    >
+                      <Images :size="15" aria-hidden="true" />
+                      <span>
+                        {{ pathBasename(entry.activity.detail) }}
+                      </span>
+                      <small>预览图片</small>
+                    </button>
+                    <pre v-else>{{
+                      activityPanelBody(entry.activity)
+                    }}</pre>
                   </section>
                 </details>
               </template>
@@ -7399,7 +8959,7 @@ onBeforeUnmount(() => {
                 <CodexMark v-else :size="13" />
               </span>
               <span class="codex-plan__identity">
-                <strong>整体计划</strong>
+                <strong>{{ assistantDisplayName }}为您规划计划</strong>
                 <small>
                   {{ planStatusLabel(floatingPlanTask.plan) }}
                 </small>
@@ -7530,9 +9090,9 @@ onBeforeUnmount(() => {
             </span>
             <span
               class="codex-queue__prompt"
-              :title="task.displayPrompt || task.prompt"
+              :title="codexTaskDisplayText(task)"
             >
-              {{ task.displayPrompt || task.prompt }}
+              {{ codexTaskDisplayText(task) }}
             </span>
             <div class="codex-queue__actions">
               <button
@@ -7619,8 +9179,8 @@ onBeforeUnmount(() => {
               >
                 <GitCommitHorizontal :size="15" />
                 <span>
-                  <strong>提交代码</strong>
-                  <small>选择 Git 项目并创建一次本地提交</small>
+                  <strong>提交并推送</strong>
+                  <small>提交后更新当前分支并 push</small>
                 </span>
               </button>
               <button
@@ -7863,7 +9423,8 @@ onBeforeUnmount(() => {
                 <strong>关联 Bug</strong>
               </span>
               <small v-if="zentao.connection.configured">
-                {{ filteredBugChoices.length }} 个待处理
+                {{ filteredBugChoices.length }}
+                {{ bugSearchQuery.trim() ? '个结果' : '个 Bug' }}
               </small>
             </header>
             <label class="codex-composer-bug-picker__search">
@@ -7898,13 +9459,16 @@ onBeforeUnmount(() => {
               v-else-if="filteredBugChoices.length"
               class="codex-composer-bug-picker__list"
               role="listbox"
-              aria-label="待处理 Bug"
+              :aria-label="
+                bugSearchQuery.trim() ? 'Bug 搜索结果' : '全部 Bug'
+              "
             >
               <button
                 v-for="bug in filteredBugChoices"
                 :key="bug.id"
                 type="button"
                 role="option"
+                :title="`#${bug.remoteId} ${bug.title}`"
                 :aria-selected="
                   linkedTaskBugs.some(
                     (linkedBug) => linkedBug.id === bug.id,
@@ -7921,6 +9485,7 @@ onBeforeUnmount(() => {
                     {{ bug.productName || bug.projectName || '未分类' }}
                     · P{{ bug.priority || '-' }}
                     · 严重度 {{ bug.severity || '-' }}
+                    · {{ zentaoBugStatusMeta(bug).label }}
                   </small>
                 </span>
                 <Check
@@ -7937,7 +9502,7 @@ onBeforeUnmount(() => {
               {{
                 bugSearchQuery.trim()
                   ? '没有匹配的 Bug'
-                  : '暂无待处理 Bug'
+                  : '暂无可关联的 Bug'
               }}
             </p>
             <button
@@ -8046,7 +9611,7 @@ onBeforeUnmount(() => {
               <input
                 v-model="userTaskSearchQuery"
                 type="search"
-                placeholder="搜索任务名称、项目或说明"
+                placeholder="搜索任务说明或项目"
                 autocomplete="off"
               />
             </label>
@@ -8069,8 +9634,9 @@ onBeforeUnmount(() => {
                   <ListChecks :size="14" />
                 </span>
                 <span class="codex-composer-bug-picker__copy">
-                  <strong>{{ task.title }}</strong>
-                  <small>{{ workTaskPreview(task) }}</small>
+                  <strong :title="workTaskDisplayText(task)">
+                    {{ workTaskListSummary(task) }}
+                  </strong>
                   <em>
                     {{ task.project || '收件箱' }}
                     · {{ workTaskStatusLabel(task) }}
@@ -8104,14 +9670,25 @@ onBeforeUnmount(() => {
             v-if="gitCommitPickerOpen"
             ref="gitCommitPicker"
             class="codex-composer-bug-picker codex-git-commit-picker"
-            aria-label="选择 Git 提交项目"
+            aria-label="选择 Git 提交并推送项目"
           >
             <header>
               <span>
                 <GitCommitHorizontal :size="15" />
-                <strong>提交代码</strong>
+                <strong>提交并推送</strong>
               </span>
-              <small>由 Codex 生成提交说明</small>
+              <button
+                class="codex-git-commit-picker__select-all"
+                type="button"
+                :disabled="filteredGitCommitRepositories.length === 0"
+                @click="toggleAllFilteredGitCommitRepositories"
+              >
+                {{
+                  allFilteredGitCommitRepositoriesSelected
+                    ? '取消全选'
+                    : '全选'
+                }}
+              </button>
             </header>
             <label class="codex-composer-bug-picker__search">
               <Search :size="14" aria-hidden="true" />
@@ -8127,6 +9704,7 @@ onBeforeUnmount(() => {
               class="codex-composer-bug-picker__list"
               role="listbox"
               aria-label="Git 项目列表"
+              aria-multiselectable="true"
             >
               <button
                 v-for="repository in filteredGitCommitRepositories"
@@ -8134,9 +9712,9 @@ onBeforeUnmount(() => {
                 type="button"
                 role="option"
                 :aria-selected="
-                  gitCommitRepositoryId === repository.id
+                  gitCommitRepositoryIds.includes(repository.id)
                 "
-                @click="gitCommitRepositoryId = repository.id"
+                @click="toggleGitCommitRepository(repository.id)"
               >
                 <span class="codex-git-commit-picker__icon">
                   <GitBranch :size="14" />
@@ -8146,7 +9724,7 @@ onBeforeUnmount(() => {
                   <small>{{ repository.category }} · {{ repository.path }}</small>
                 </span>
                 <Check
-                  v-if="gitCommitRepositoryId === repository.id"
+                  v-if="gitCommitRepositoryIds.includes(repository.id)"
                   :size="14"
                 />
               </button>
@@ -8159,20 +9737,34 @@ onBeforeUnmount(() => {
               }}
             </p>
             <footer class="codex-development-resource-picker__footer">
-              <span>
+              <span
+                :title="
+                  selectedGitCommitRepositories
+                    .map((repository) => repository.name)
+                    .join('、')
+                "
+              >
                 {{
-                  selectedGitCommitRepository
-                    ? `将提交 ${selectedGitCommitRepository.name}`
-                    : '请选择 Git 项目'
+                  selectedGitCommitRepositories.length
+                    ? `已选 ${selectedGitCommitRepositories.length} 个仓库：${selectedGitCommitRepositories
+                        .map((repository) => repository.name)
+                        .join('、')}`
+                    : '请选择一个或多个 Git 项目'
                 }}
               </span>
               <UiButton
                 variant="primary"
                 size="sm"
-                :disabled="!selectedGitCommitRepository"
+                :disabled="selectedGitCommitRepositories.length === 0"
                 @click="submitGitCommitTask"
               >
-                加入对话
+                {{
+                  gitCommitTaskWillQueue
+                    ? '加入队列'
+                    : selectedGitCommitRepositories.length > 1
+                      ? '批量提交并推送'
+                      : '提交并推送'
+                }}
               </UiButton>
             </footer>
           </section>
@@ -8476,17 +10068,28 @@ onBeforeUnmount(() => {
                 'codex-pending-attachment--error': attachment.error,
               }"
             >
-              <span class="codex-pending-attachment__preview">
+              <button
+                v-if="
+                  attachment.kind === 'image' &&
+                  attachment.previewUrl
+                "
+                class="codex-pending-attachment__preview codex-pending-attachment__preview-button"
+                type="button"
+                :aria-label="`预览图片 ${attachment.name}`"
+                :title="`预览 ${attachment.name}`"
+                @click="openPendingImageAttachmentPreview(attachment)"
+              >
                 <img
-                  v-if="
-                    attachment.kind === 'image' &&
-                    attachment.previewUrl
-                  "
                   :src="attachment.previewUrl"
-                  alt=""
+                  :alt="attachment.name"
                 />
+              </button>
+              <span
+                v-else
+                class="codex-pending-attachment__preview"
+              >
                 <FileImage
-                  v-else-if="attachment.kind === 'image'"
+                  v-if="attachment.kind === 'image'"
                   :size="17"
                 />
                 <FileText v-else :size="17" />
@@ -8510,6 +10113,7 @@ onBeforeUnmount(() => {
               />
               <button
                 v-else
+                class="codex-pending-attachment__remove"
                 type="button"
                 :aria-label="`移除附件 ${attachment.name}`"
                 title="移除附件"
@@ -8701,7 +10305,7 @@ onBeforeUnmount(() => {
           role="button"
           tabindex="0"
           :aria-label="`跳转到任务“${
-            task.displayPrompt || task.prompt
+            codexTaskDisplayText(task)
           }”的执行位置`"
           @click="jumpToTaskExecution(task)"
           @keydown.enter.prevent="jumpToTaskExecution(task)"
@@ -8710,9 +10314,6 @@ onBeforeUnmount(() => {
           <header :class="`codex-task__header--${task.status}`">
             <component
               :is="statusIcon(task)"
-              :class="{
-                'codex-spin': task.status === 'running',
-              }"
               :size="14"
             />
             <strong>{{ statusLabel(task) }}</strong>
@@ -8724,7 +10325,7 @@ onBeforeUnmount(() => {
               }}
             </time>
           </header>
-          <p>{{ task.displayPrompt || task.prompt }}</p>
+          <p>{{ codexTaskDisplayText(task) }}</p>
           <div>
             <span class="codex-task-stat codex-task-stat--items">
               {{ task.itemCount }} 项
@@ -8763,6 +10364,12 @@ onBeforeUnmount(() => {
             >
               {{ taskZentaoBugIds(task).length }} 个 Bug
             </span>
+            <span
+              v-if="task.zentaoAutomationCase"
+              class="codex-task-stat codex-task-stat--automation"
+            >
+              自动化用例
+            </span>
             <button
               v-if="task.zentaoPushError"
               class="codex-zentao-status codex-zentao-status--error codex-zentao-retry"
@@ -8775,23 +10382,23 @@ onBeforeUnmount(() => {
               v-else-if="task.zentaoPushedAt"
               class="codex-zentao-status codex-zentao-status--success"
             >
-              已更新禅道 Bug 单
+              修复备注已上传 · 待验证
             </span>
             <span
               v-else-if="task.zentaoLocalSavedAt"
               class="codex-zentao-status"
             >
-              备注已保存 · 待更新禅道
+              修复备注已生成 · 待上传
             </span>
             <span
               v-else-if="taskZentaoBugIds(task).length > 0"
               class="codex-zentao-status"
             >
-              待更新 Bug 单
+              待上传修复备注
             </span>
           </div>
           <div
-            v-if="isZentaoTestTask(task)"
+            v-if="isZentaoTestTask(task) || task.zentaoAutomationCase"
             class="codex-task__zentao-actions"
             @click.stop
             @keydown.stop
@@ -8805,6 +10412,7 @@ onBeforeUnmount(() => {
               关联 Bug 单
             </button>
             <button
+              v-if="isZentaoTestTask(task)"
               type="button"
               :disabled="!canOpenTaskTestResult(task)"
               :title="
@@ -8868,6 +10476,20 @@ onBeforeUnmount(() => {
             <span>
               {{ contextMenuSession.pinned ? '取消置顶' : '置顶' }}
             </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="contextMenuSession.status === 'running'"
+            :title="
+              contextMenuSession.status === 'running'
+                ? '任务运行中，停止后才能归档'
+                : '归档对话'
+            "
+            @click="archiveContextMenuSession"
+          >
+            <Archive :size="15" />
+            <span>归档</span>
           </button>
           <button
             class="codex-session-context-menu__danger"
@@ -9124,6 +10746,15 @@ onBeforeUnmount(() => {
       </template>
     </UiDialog>
 
+    <ArchivedCodexDialog
+      v-if="archiveDialogOpen"
+      :sessions="archivedSessions"
+      @close="archiveDialogOpen = false"
+      @restore="unarchiveSession"
+      @delete="deleteArchivedSession"
+      @delete-all="deleteAllArchivedSessions"
+    />
+
     <UiDialog
       v-if="deleteSessionTarget"
       title="删除会话？"
@@ -9151,6 +10782,47 @@ onBeforeUnmount(() => {
     </UiDialog>
 
     <UiDialog
+      v-if="imageAttachmentPreview"
+      title="图片预览"
+      :description="imageAttachmentPreview.name"
+      size="extra-wide"
+      height="tall"
+      scroll-mode="body"
+      @close="closeImageAttachmentPreview"
+    >
+      <div class="codex-image-preview">
+        <div
+          v-if="imageAttachmentPreview.loading"
+          class="codex-image-preview__state"
+        >
+          <UiFidgetSpinner :size="20" />
+          正在加载图片…
+        </div>
+        <img
+          v-else-if="imageAttachmentPreview.url"
+          :src="imageAttachmentPreview.url"
+          :alt="imageAttachmentPreview.name"
+        />
+        <p
+          v-else
+          class="codex-image-preview__state is-error"
+          role="alert"
+        >
+          {{ imageAttachmentPreview.error || '图片加载失败' }}
+        </p>
+      </div>
+
+      <template #footer>
+        <UiButton
+          size="lg"
+          @click="closeImageAttachmentPreview"
+        >
+          关闭
+        </UiButton>
+      </template>
+    </UiDialog>
+
+    <UiDialog
       v-if="fileChangePreview"
       :title="fileChangePreview.title"
       description="查看本次任务记录的逐文件变更。"
@@ -9160,7 +10832,7 @@ onBeforeUnmount(() => {
     >
       <div class="codex-file-diff-list">
         <section
-          v-for="change in fileChangePreview.changes"
+          v-for="change in highlightedFileChanges"
           :key="change.path"
           class="codex-file-diff"
         >
@@ -9169,10 +10841,16 @@ onBeforeUnmount(() => {
             <span>{{ change.additions }} 行新增 · {{ change.deletions }} 行删除</span>
           </header>
           <pre v-if="change.diff"><code><span
-            v-for="(line, index) in change.diff.split('\n')"
+            v-for="(line, index) in change.lines"
             :key="`${change.path}:${index}`"
-            :class="diffLineClass(line)"
-          >{{ line || ' ' }}</span></code></pre>
+            :class="line.className"
+          ><span
+            class="codex-diff-line__marker"
+            aria-hidden="true"
+          >{{ line.prefix || ' ' }}</span><span
+            class="codex-diff-line__code"
+            v-html="line.html"
+          /></span></code></pre>
           <p v-else>这条历史记录没有保存 diff 内容。</p>
         </section>
       </div>
@@ -9763,6 +11441,16 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  transition: opacity var(--duration-fast) var(--ease-apple);
+}
+
+.codex-project-group--dragging {
+  opacity: 0.5;
+}
+
+.codex-project-group--drop-target .codex-project-row {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--system-blue);
 }
 
 .codex-project-row {
@@ -9775,8 +11463,13 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: 14px;
   text-align: left;
+  cursor: grab;
   background: transparent;
   border-radius: 7px;
+}
+
+.codex-project-row:active {
+  cursor: grabbing;
 }
 
 .codex-project-row:hover {
@@ -9800,6 +11493,16 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
+.codex-project-row__drag {
+  opacity: 0;
+  cursor: grab;
+}
+
+.codex-project-row:hover .codex-project-row__drag,
+.codex-project-row:focus-visible .codex-project-row__drag {
+  opacity: 1;
+}
+
 .codex-project-row:hover > svg:last-child,
 .codex-project-row:focus-visible > svg:last-child,
 .codex-project-row[aria-expanded="false"] > svg:last-child {
@@ -9807,7 +11510,7 @@ onBeforeUnmount(() => {
 }
 
 .codex-project-sessions {
-  padding-left: 24px;
+  padding-left: 44px;
 }
 
 .codex-session-row {
@@ -10371,6 +12074,8 @@ onBeforeUnmount(() => {
 }
 
 .codex-session-item__copy small {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   color: var(--text-subtle);
   font-size: 12px;
@@ -10415,6 +12120,7 @@ onBeforeUnmount(() => {
 .codex-main__heading {
   display: flex;
   min-width: 0;
+  flex: 1;
   align-items: center;
   gap: var(--space-2);
 }
@@ -10435,9 +12141,12 @@ onBeforeUnmount(() => {
 }
 
 .codex-main__heading p {
+  overflow: hidden;
   margin: 1px 0 0;
   color: var(--text-subtle);
   font-size: var(--font-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .codex-main__actions {
@@ -10541,11 +12250,13 @@ onBeforeUnmount(() => {
 .codex-transcript {
   display: flex;
   width: 100%;
+  min-width: 0;
   min-height: 0;
   flex: 1;
   flex-direction: column;
   gap: var(--space-8);
   padding: var(--space-5) clamp(var(--space-4), 4vw, 48px);
+  overflow-x: hidden;
   overflow-y: auto;
   scroll-behavior: auto;
 }
@@ -10668,9 +12379,10 @@ onBeforeUnmount(() => {
 }
 
 .codex-user-message {
+  min-width: 0;
   align-self: stretch;
   padding: 10px 14px;
-  color: var(--text);
+  color: var(--codex-message-text);
   background: var(--surface-secondary);
   border-radius: 18px;
 }
@@ -10687,9 +12399,46 @@ onBeforeUnmount(() => {
 
 .codex-user-message p {
   margin: 0;
+  color: var(--codex-message-text);
   font-size: var(--font-body);
   line-height: var(--line-body);
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.codex-user-message p .codex-inline-bug-link,
+.codex-markdown :deep(.codex-inline-bug-link) {
+  display: inline;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(
+    in srgb,
+    var(--accent) 50%,
+    transparent
+  );
+  text-underline-offset: 2px;
+  white-space: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.codex-user-message p .codex-inline-bug-link:hover,
+.codex-markdown :deep(.codex-inline-bug-link:hover) {
+  color: var(--accent-strong);
+  text-decoration-color: currentColor;
+}
+
+.codex-user-message p .codex-inline-bug-link:focus-visible,
+.codex-markdown :deep(.codex-inline-bug-link:focus-visible) {
+  outline: 2px solid var(--system-blue);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .codex-user-branch {
@@ -10724,7 +12473,21 @@ onBeforeUnmount(() => {
   text-align: right;
 }
 
-.codex-user-note {
+.codex-user-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition:
+    opacity var(--duration-fast) var(--ease-apple),
+    transform var(--duration-fast) var(--ease-apple);
+}
+
+.codex-user-action {
   display: inline-flex;
   height: 24px;
   align-items: center;
@@ -10735,28 +12498,21 @@ onBeforeUnmount(() => {
   background: var(--control-bg);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-badge);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(2px);
-  transition:
-    opacity var(--duration-fast) var(--ease-apple),
-    transform var(--duration-fast) var(--ease-apple);
 }
 
-.codex-user-turn:hover .codex-user-note,
-.codex-user-turn:focus-within .codex-user-note,
-.codex-user-note:focus-visible {
+.codex-user-turn:hover .codex-user-actions,
+.codex-user-turn:focus-within .codex-user-actions {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
 }
 
-.codex-user-note:hover:not(:disabled) {
+.codex-user-action:hover:not(:disabled) {
   color: var(--text);
   background: var(--hover-bg);
 }
 
-.codex-user-note:disabled {
+.codex-user-action:disabled {
   cursor: default;
 }
 
@@ -10775,11 +12531,65 @@ onBeforeUnmount(() => {
 }
 
 @media (hover: none) {
-  .codex-user-note {
+  .codex-user-actions {
     opacity: 1;
     pointer-events: auto;
     transform: none;
   }
+}
+
+.codex-message-work-note {
+  display: flex;
+  width: fit-content;
+  max-width: min(100%, 420px);
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin: var(--space-2) 0 0 auto;
+  color: var(--accent);
+  text-align: left;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(
+    in srgb,
+    var(--accent) 22%,
+    var(--line-soft)
+  );
+  border-radius: var(--radius-control);
+}
+
+.codex-message-work-note > svg {
+  flex: 0 0 auto;
+}
+
+.codex-message-work-note > span {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-message-work-note strong {
+  flex: 0 0 auto;
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+}
+
+.codex-message-work-note:hover {
+  color: var(--accent-strong);
+  background: color-mix(
+    in srgb,
+    var(--accent) 13%,
+    var(--canvas-raised)
+  );
+}
+
+.codex-message-work-note:focus-visible {
+  outline: 2px solid var(--system-blue);
+  outline-offset: 2px;
 }
 
 .codex-message-attachments {
@@ -10790,7 +12600,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
-.codex-message-attachments > span {
+.codex-message-attachment {
   display: inline-flex;
   max-width: 220px;
   height: 24px;
@@ -10804,21 +12614,134 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-badge);
 }
 
-.codex-message-attachments > span > svg {
+.codex-message-attachment > svg {
   flex: 0 0 auto;
   color: var(--icon);
 }
 
-.codex-message-attachments > span > span {
+.codex-message-attachment > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.codex-message-attachment--image {
+  cursor: zoom-in;
+}
+
+.codex-message-attachment--image:hover {
+  color: var(--text);
+  background: var(--hover-bg);
+  border-color: var(--control-border);
+}
+
+.codex-message-attachment--image:focus-visible {
+  outline: 2px solid var(--system-blue);
+  outline-offset: 2px;
 }
 
 .codex-message-attachments small {
   flex: 0 0 auto;
   color: var(--text-subtle);
   font-size: var(--font-caption);
+}
+
+.codex-message-resources {
+  padding-top: var(--space-2);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--line-soft);
+}
+
+.codex-message-resources__label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.codex-message-resources__list {
+  display: flex;
+  margin-top: 5px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.codex-message-resource {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  color: var(--text-muted);
+  background: color-mix(
+    in srgb,
+    var(--system-blue) 6%,
+    var(--control-bg)
+  );
+  border: 1px solid
+    color-mix(in srgb, var(--system-blue) 12%, var(--line-soft));
+  border-radius: var(--radius-control);
+}
+
+.codex-message-resource > svg {
+  flex: 0 0 auto;
+  color: var(--system-blue);
+}
+
+.codex-message-resource > span {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.codex-message-resource strong,
+.codex-message-resource small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-message-resource strong {
+  color: var(--text);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+}
+
+.codex-message-resource small {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.codex-image-preview {
+  display: grid;
+  min-height: 320px;
+  overflow: auto;
+  padding: var(--space-4);
+  background: var(--surface-inset);
+  place-items: center;
+}
+
+.codex-image-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 260px);
+  object-fit: contain;
+  border-radius: var(--radius-control);
+}
+
+.codex-image-preview__state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+}
+
+.codex-image-preview__state.is-error {
+  color: var(--system-red);
 }
 
 .codex-turn-meta {
@@ -11126,7 +13049,7 @@ onBeforeUnmount(() => {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 5px;
+  gap: 10px;
 }
 
 .codex-file-changes {
@@ -11337,6 +13260,16 @@ onBeforeUnmount(() => {
   white-space: pre;
 }
 
+.codex-diff-line__marker {
+  display: inline-block;
+  width: 1ch;
+  user-select: none;
+}
+
+.codex-diff-line__code {
+  white-space: pre;
+}
+
 .codex-diff-line--add {
   color: var(--system-green);
   background: color-mix(
@@ -11368,6 +13301,51 @@ onBeforeUnmount(() => {
   color: var(--text-subtle);
 }
 
+.codex-file-diff :deep(.hljs-keyword),
+.codex-file-diff :deep(.hljs-literal),
+.codex-file-diff :deep(.hljs-symbol),
+.codex-file-diff :deep(.hljs-selector-tag) {
+  color: var(--syntax-keyword);
+}
+
+.codex-file-diff :deep(.hljs-string),
+.codex-file-diff :deep(.hljs-regexp),
+.codex-file-diff :deep(.hljs-addition) {
+  color: var(--syntax-string);
+}
+
+.codex-file-diff :deep(.hljs-number) {
+  color: var(--syntax-number);
+}
+
+.codex-file-diff :deep(.hljs-comment),
+.codex-file-diff :deep(.hljs-quote) {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.codex-file-diff :deep(.hljs-built_in),
+.codex-file-diff :deep(.hljs-function),
+.codex-file-diff :deep(.hljs-title.function_) {
+  color: var(--syntax-function);
+}
+
+.codex-file-diff :deep(.hljs-class),
+.codex-file-diff :deep(.hljs-type),
+.codex-file-diff :deep(.hljs-title.class_),
+.codex-file-diff :deep(.hljs-attr),
+.codex-file-diff :deep(.hljs-property),
+.codex-file-diff :deep(.hljs-variable),
+.codex-file-diff :deep(.hljs-tag),
+.codex-file-diff :deep(.hljs-name) {
+  color: var(--syntax-type);
+}
+
+.codex-file-diff :deep(.hljs-meta),
+.codex-file-diff :deep(.hljs-section) {
+  color: var(--text-subtle);
+}
+
 .codex-file-diff > p,
 .codex-file-undo-list {
   margin: 0;
@@ -11388,21 +13366,26 @@ onBeforeUnmount(() => {
 }
 
 .codex-execution-group__summary {
-  display: grid;
-  min-height: 38px;
+  display: inline-grid;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
   align-items: center;
-  grid-template-columns: 26px minmax(0, 1fr) auto 13px;
-  column-gap: 9px;
-  padding: 5px 9px;
-  color: var(--text-muted);
-  font-size: var(--font-body);
-  line-height: var(--codex-message-line);
+  grid-template-columns: 18px auto auto 13px;
+  column-gap: 6px;
+  padding: 2px 7px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
   cursor: pointer;
   list-style: none;
-  background: var(--canvas-raised);
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-  box-shadow: var(--control-shadow);
+  background: color-mix(
+    in srgb,
+    var(--surface-inset) 34%,
+    transparent
+  );
+  border: 1px solid transparent;
+  border-radius: 6px;
   transition:
     color var(--duration-fast) var(--ease-apple),
     background var(--duration-fast) var(--ease-apple),
@@ -11410,11 +13393,11 @@ onBeforeUnmount(() => {
 }
 
 .codex-execution-group__summary:hover {
-  color: var(--text);
-  border-color: color-mix(
+  color: var(--text-muted);
+  background: color-mix(
     in srgb,
-    var(--accent) 20%,
-    var(--line-soft)
+    var(--surface-inset) 68%,
+    transparent
   );
 }
 
@@ -11424,30 +13407,35 @@ onBeforeUnmount(() => {
 
 .codex-execution-group__icon {
   display: grid;
-  width: 24px;
-  height: 24px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-radius: 6px;
+  width: 18px;
+  height: 18px;
+  color: var(--text-subtle);
+  background: transparent;
+  border-radius: 4px;
   place-items: center;
+}
+
+.codex-execution-group__icon > svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.8;
 }
 
 .codex-execution-group__summary > span:nth-child(2) {
   min-width: 0;
   overflow: hidden;
-  color: var(--text);
-  font-weight: var(--weight-emphasis);
+  color: inherit;
+  font-weight: var(--weight-regular);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .codex-execution-group__count {
-  padding: 1px 6px;
+  padding: 0 2px;
   color: var(--text-subtle);
   font-family: var(--font-mono);
   font-size: var(--font-caption);
-  background: var(--surface-inset);
-  border-radius: var(--radius-badge);
+  background: transparent;
 }
 
 .codex-execution-group__chevron {
@@ -11456,7 +13444,12 @@ onBeforeUnmount(() => {
 }
 
 .codex-execution-group[open] > .codex-execution-group__summary {
-  background: var(--surface-inset);
+  color: var(--text-muted);
+  background: color-mix(
+    in srgb,
+    var(--surface-inset) 54%,
+    transparent
+  );
 }
 
 .codex-execution-group[open]
@@ -11467,12 +13460,12 @@ onBeforeUnmount(() => {
 
 .codex-execution-group__items {
   display: flex;
-  margin-top: 4px;
-  padding-left: var(--space-4);
+  margin-top: 3px;
+  padding-left: 10px;
   flex-direction: column;
   gap: 4px;
   border-left: 1px solid var(--line-soft);
-  transform: translateX(12px);
+  transform: translateX(6px);
 }
 
 .codex-activity-notice {
@@ -11731,15 +13724,63 @@ onBeforeUnmount(() => {
   border: 0;
 }
 
+.codex-activity__image {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  color: var(--text);
+  text-align: left;
+  background: transparent;
+}
+
+.codex-activity__image:hover {
+  background: var(--hover-bg);
+}
+
+.codex-activity__image:focus-visible {
+  outline: 2px solid var(--system-blue);
+  outline-offset: -2px;
+}
+
+.codex-activity__image > svg {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.codex-activity__image > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--font-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-activity__image > small {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+}
+
 .codex-assistant-message {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 0 4px;
+  overflow-wrap: anywhere;
 }
 
 .codex-markdown {
   margin-left: 5px;
   color: var(--codex-message-text);
-  font-size: var(--font-body);
-  line-height: var(--codex-message-line);
+  font-size: 14px;
+  font-weight: var(--weight-emphasis);
+  line-height: 23px;
+  overflow-wrap: anywhere;
 }
 
 .codex-markdown :deep(p) {
@@ -11748,6 +13789,229 @@ onBeforeUnmount(() => {
 
 .codex-markdown :deep(p:last-child) {
   margin-bottom: 0;
+}
+
+.codex-markdown :deep(.codex-structured-result--conclusion) {
+  font-weight: var(--weight-emphasis);
+}
+
+.codex-markdown :deep(.codex-structured-result--success) {
+  color: color-mix(in srgb, var(--system-green) 65%, var(--text));
+}
+
+.codex-markdown :deep(.codex-structured-result--danger) {
+  color: color-mix(in srgb, var(--system-red) 62%, var(--text));
+}
+
+.codex-markdown :deep(.codex-structured-result--warning) {
+  color: color-mix(in srgb, var(--system-orange) 68%, var(--text));
+}
+
+.codex-markdown :deep(.codex-structured-result--neutral) {
+  color: var(--accent);
+}
+
+.codex-markdown :deep(.codex-structured-label) {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  color: var(--accent);
+  font-size: 0.94em;
+  font-weight: var(--weight-emphasis);
+  background: var(--accent-soft);
+  border-radius: var(--radius-badge);
+}
+
+.codex-markdown :deep(.codex-code-review-result) {
+  margin: 6px 0 18px;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--canvas-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-panel);
+}
+
+.codex-markdown :deep(.codex-code-review-result > header) {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-secondary);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.codex-markdown :deep(.codex-code-review-result > header > div) {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.codex-markdown :deep(.codex-code-review-result__label) {
+  color: var(--text);
+  font-size: var(--font-body);
+  font-weight: var(--weight-emphasis);
+}
+
+.codex-markdown :deep(.codex-code-review-result > header small) {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.codex-markdown :deep(.codex-code-review-result__verdict) {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+  white-space: nowrap;
+  border-radius: var(--radius-badge);
+}
+
+.codex-markdown :deep(.codex-code-review-result__verdict--manual) {
+  color: var(--system-orange);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 10%,
+    transparent
+  );
+}
+
+.codex-markdown :deep(.codex-code-review-result__verdict--pass) {
+  color: var(--system-green);
+  background: color-mix(
+    in srgb,
+    var(--system-green) 10%,
+    transparent
+  );
+}
+
+.codex-markdown :deep(.codex-code-review-result__summary) {
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--font-body);
+  line-height: 20px;
+}
+
+.codex-markdown :deep(.codex-code-review-result__empty) {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-3);
+  color: var(--system-green);
+  font-size: var(--font-caption);
+}
+
+.codex-markdown :deep(.codex-code-review-result__findings) {
+  border-top: 1px solid var(--line-soft);
+}
+
+.codex-markdown :deep(.codex-code-review-result__finding) {
+  padding: var(--space-3);
+  border-top: 1px solid var(--line-soft);
+}
+
+.codex-markdown
+  :deep(.codex-code-review-result__finding:first-child) {
+  border-top: 0;
+}
+
+.codex-markdown :deep(.codex-code-review-result__finding-title) {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.codex-markdown
+  :deep(.codex-code-review-result__finding-title > strong) {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--font-body);
+  font-weight: var(--weight-emphasis);
+  line-height: 20px;
+}
+
+.codex-markdown :deep(.codex-code-review-result__severity) {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+  border-radius: var(--radius-badge);
+}
+
+.codex-markdown
+  :deep(.codex-code-review-result__severity--blocking) {
+  color: var(--system-red);
+  background: color-mix(
+    in srgb,
+    var(--system-red) 9%,
+    transparent
+  );
+}
+
+.codex-markdown
+  :deep(.codex-code-review-result__severity--warning) {
+  color: var(--system-orange);
+  background: color-mix(
+    in srgb,
+    var(--system-orange) 10%,
+    transparent
+  );
+}
+
+.codex-markdown
+  :deep(.codex-code-review-result__severity--suggestion) {
+  color: var(--text-muted);
+  background: var(--surface-inset);
+}
+
+.codex-markdown :deep(.codex-code-review-result__manual) {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 1px 5px;
+  color: var(--accent);
+  font-size: var(--font-caption);
+  background: var(--accent-soft);
+  border-radius: var(--radius-badge);
+}
+
+.codex-markdown :deep(.codex-code-review-result__location) {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 2px 6px;
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--surface-inset);
+  border-radius: var(--radius-badge);
+}
+
+.codex-markdown :deep(.codex-code-review-result__detail) {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.codex-markdown :deep(.codex-code-review-result__detail strong) {
+  color: var(--text);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+}
+
+.codex-markdown :deep(.codex-code-review-result__detail span) {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .codex-markdown :deep(h1),
@@ -11781,24 +14045,47 @@ onBeforeUnmount(() => {
   line-height: 18px;
   background: var(--codex-inline-code-bg);
   border-radius: var(--radius-badge);
+  overflow-wrap: anywhere;
 }
 
 .codex-markdown :deep(pre) {
+  max-width: 100%;
   margin: var(--space-3) 0;
   padding: var(--space-3);
-  overflow-x: auto;
   background: var(--canvas);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .codex-markdown :deep(pre code) {
   padding: 0;
   background: transparent;
+  white-space: inherit;
 }
 
 .codex-markdown :deep(a) {
   color: var(--accent);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.codex-markdown :deep(img),
+.codex-markdown :deep(table) {
+  max-width: 100%;
+}
+
+.codex-markdown :deep(table) {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.codex-markdown :deep(th),
+.codex-markdown :deep(td) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .codex-markdown :deep(blockquote) {
@@ -12419,6 +14706,30 @@ onBeforeUnmount(() => {
   color: var(--system-blue);
 }
 
+.codex-git-commit-picker__select-all {
+  height: 24px;
+  padding: 0 8px;
+  color: var(--system-blue);
+  font-size: var(--font-caption);
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: var(--radius-control);
+}
+
+.codex-git-commit-picker__select-all:disabled {
+  color: var(--text-subtle);
+  background: var(--surface-inset);
+}
+
+.codex-git-commit-picker
+  .codex-development-resource-picker__footer
+  > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .codex-git-commit-picker__icon {
   display: grid;
   width: 24px;
@@ -12836,6 +15147,21 @@ onBeforeUnmount(() => {
   object-fit: cover;
 }
 
+.codex-pending-attachment__preview-button {
+  padding: 0;
+  border: 0;
+  cursor: zoom-in;
+}
+
+.codex-pending-attachment__preview-button:hover {
+  box-shadow: inset 0 0 0 1px var(--system-blue);
+}
+
+.codex-pending-attachment__preview-button:focus-visible {
+  outline: 2px solid var(--system-blue);
+  outline-offset: 1px;
+}
+
 .codex-pending-attachment__copy {
   display: flex;
   min-width: 0;
@@ -12871,7 +15197,7 @@ onBeforeUnmount(() => {
   color: var(--text-subtle);
 }
 
-.codex-pending-attachment > button {
+.codex-pending-attachment__remove {
   display: grid;
   width: 20px;
   height: 20px;
@@ -12882,7 +15208,7 @@ onBeforeUnmount(() => {
   place-items: center;
 }
 
-.codex-pending-attachment > button:hover {
+.codex-pending-attachment__remove:hover {
   color: var(--system-red);
   background: var(--hover-bg);
 }
@@ -13574,6 +15900,10 @@ onBeforeUnmount(() => {
   --codex-task-stat-color: var(--system-red);
 }
 
+.codex-task > div .codex-task-stat--automation {
+  --codex-task-stat-color: var(--system-blue);
+}
+
 .codex-task > div .codex-zentao-status {
   --codex-task-stat-color: var(--system-orange);
 }
@@ -13629,16 +15959,6 @@ onBeforeUnmount(() => {
 .codex-mobile-panel-button,
 .codex-mobile-scrim {
   display: none;
-}
-
-.codex-spin {
-  animation: codex-spin 1s linear infinite;
-}
-
-@keyframes codex-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @keyframes codex-cursor {

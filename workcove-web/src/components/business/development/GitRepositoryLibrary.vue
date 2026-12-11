@@ -46,6 +46,7 @@ import { usePagination } from '@/composables/usePagination'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useGitRepositoryStore } from '@/stores/useGitRepositoryStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import { DEFAULT_GIT_REPOSITORY_CATEGORY } from '@/types/gitRepository'
 import type {
   GitRepository,
@@ -54,12 +55,18 @@ import type {
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
   solveConflicts: [
     payload: {
       repository: GitRepository
       conflictFiles: string[]
     },
   ]
+  commitRepository: [repository: GitRepository]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const auth = useAuthStore()
@@ -138,6 +145,7 @@ const filteredRepositories = computed(() => {
       repository.name,
       repository.path,
       repository.category,
+      repository.remoteUrl,
       status?.branch ?? '',
       status?.remoteName ?? '',
       status?.remoteUrl ?? '',
@@ -157,6 +165,25 @@ const {
   filteredRepositories,
   () =>
     `${searchQuery.value}\n${selectedCategory.value}\n${workspaces.activeWorkspaceId}`,
+)
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    selectedCategory.value = '全部'
+    searchQuery.value = request.text
+    if (
+      workspaceRepositories.value.some(
+        (repository) => repository.id === request.targetId,
+      )
+    ) {
+      selectedRepositoryId.value = request.targetId
+    }
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
 )
 
 const selectedRepositories = computed(() => {
@@ -311,6 +338,14 @@ function repositoryMenuItems(
 
   return [
     {
+      id: 'commit',
+      label: '去提交',
+      icon: GitCommitHorizontal,
+      disabled:
+        loading(repository.id) ||
+        Boolean(statusOf(repository.id)?.mergeInProgress),
+    },
+    {
       id: 'statistics',
       label: '统计近一年提交和代码量',
       icon: ChartColumnIncreasing,
@@ -350,6 +385,10 @@ function handleRepositoryMenuAction(
 ) {
   if (action === 'statistics') {
     statisticsRepository.value = repository
+    return
+  }
+  if (action === 'commit') {
+    emit('commitRepository', repository)
     return
   }
   if (action === 'refresh') {

@@ -39,26 +39,53 @@ pnpm start
 客户端包沿用本机已有的 `~/.workcove/config.key` 解密数据库和邮件配置。
 如果换到另一台 Mac，需要同时提供匹配的主密钥，不能只复制 `.app`。
 
-## 构建
+## 标准化客户端发布
 
 客户端发布必须由用户在当前对话中明确授权。普通开发任务只更新研发
 环境，不得在功能完成或测试通过后自动发布客户端。未获得授权的任务
 不得执行 `build:release`、`build:runtime` 或 `publish:local`。
 
+发布统一使用下面的命令，不要再手工拼接构建和安装步骤：
+
 ```bash
-# 完整安装包 + 内置 Runtime + 更新清单
-pnpm build:release
+# 只构建和验证，不安装、不重启客户端、不发布
+pnpm release:client -- --dry-run
 
-# 只构建增量 Runtime，必须提供新的发布码
-WORKCOVE_RELEASE_CODE=R100B002 pnpm build:runtime
-
-# 仅在用户明确授权更新客户端后，将构建产物发布到更新目录
+# 用户明确授权后的完整发布
 WORKCOVE_CLIENT_UPDATE_APPROVED=1 \
-  pnpm publish:local -- --user-approved
+  pnpm release:client -- --user-approved
+
+# Electron 壳、preload 或内置依赖变化时，发布完整客户端
+WORKCOVE_CLIENT_UPDATE_APPROVED=1 \
+  pnpm release:client -- --user-approved --full
+
+# 新增数据库迁移时也必须发布完整客户端
+# 增量 Runtime 不包含 Flyway 迁移，发布脚本会直接拒绝
 ```
 
-直接运行 `pnpm publish:local` 会被脚本拒绝，避免普通任务误更新本机
-客户端。
+脚本会自动计算下一个发布码，也可以显式指定更高版本：
+
+```bash
+WORKCOVE_CLIENT_UPDATE_APPROVED=1 \
+  pnpm release:client -- \
+  --user-approved \
+  --release-code=R100B090 \
+  --notes="修复修改密码接口"
+```
+
+一次发布依次完成：
+
+1. `git diff --check`、桌面端测试、前端测试、全部 Maven 测试。
+2. 构建 Runtime，校验版本、发布码、SHA-256、归档结构和后端必需类。
+3. 禁止重复或回退发布码，禁止 Mapper、迁移脚本在增量 JAR 中重复。
+4. 安装 Runtime，退出并重启客户端，等待后端报告新版本。
+5. 冒烟检查健康状态、数据库、客户端后端服务和关键 API 路由。
+6. 先发布 Runtime 文件，最后原子替换 `latest.json`，避免客户端看到
+   清单但下载不到对应包。
+7. 任一步失败都会恢复 Runtime 状态和发布信息，并重新打开旧版客户端。
+
+`publish:local` 仍保留为底层脚本，但必须带双重授权参数。正常发布不
+直接调用它。
 
 产物位于 `dist/`：
 
@@ -66,8 +93,8 @@ WORKCOVE_CLIENT_UPDATE_APPROVED=1 \
 - `WorkCove-<version>-<releaseCode>-runtime.zip`
 - `latest.json`
 
-完整客户端包含 JRE 和后端依赖，普通升级的 Runtime 只包含约 18KB 的瘦
-JAR、前端资源和版本清单，通常约 1-3MB。
+完整客户端包含 JRE 和后端依赖。普通升级的 Runtime 包含前端资源、
+合并业务类后的 `workcove-boot.jar` 和版本清单，通常约 1-3MB。
 
 ## 增量升级
 
@@ -77,7 +104,9 @@ JAR、前端资源和版本清单，通常约 1-3MB。
 ~/Library/Application Support/com.pydlove.workcove/runtime/releases
 ```
 
-新 Runtime 启动失败时会自动回滚。Java、Electron 或后端依赖库发生变化时，需要发布新的完整客户端壳；仅网页和后端业务代码变化时，使用 `build:runtime` 即可。
+新 Runtime 启动或接口验证失败时会自动回滚。Java、Electron 或后端
+依赖库发生变化时，需要发布新的完整客户端壳；网页、业务类和接口代码
+变化使用标准化的 `release:client` 增量发布。
 
 如果更新文件放在远程服务器，可创建：
 

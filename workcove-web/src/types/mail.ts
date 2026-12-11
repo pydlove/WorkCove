@@ -53,15 +53,73 @@ export interface MailMessagePage {
   hasMore: boolean
 }
 
+export interface MailSearchResult {
+  accountId: number
+  accountName: string
+  accountEmail: string
+  folderPath: string
+  uid: string
+  messageId: string
+  fromName: string
+  fromAddress: string
+  subject: string
+  receivedAt: string
+  preview: string
+  unread: boolean
+  starred: boolean
+  attachmentCount: number
+}
+
+export interface MailOpenRequest {
+  accountId: number
+  folderPath: string
+  uid: string
+  title: string
+  nonce: number
+}
+
 export interface MailSyncResult {
   folderCount: number
   messageCount: number
   syncedAt: string
+  operationId: number
+  queued: boolean
+}
+
+export interface MailOperationStatus {
+  id: number
+  operation: string
+  status:
+    | 'PENDING'
+    | 'PROCESSING'
+    | 'SUCCEEDED'
+    | 'FAILED'
+  attempts: number
+  error: string | null
 }
 
 export interface MailRecipient {
   name: string
   address: string
+}
+
+export interface MailContact {
+  accountId: number
+  address: string
+  name: string
+  nickname: string
+  note: string
+  displayName: string
+  messageCount: number
+  lastContactAt: string
+}
+
+export interface MailContactInput {
+  workspaceId: string
+  accountId: number
+  address: string
+  nickname: string
+  note: string
 }
 
 export interface MailAttachment {

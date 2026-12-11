@@ -5,6 +5,7 @@ import com.pydlove.workcove.identity.interfaces.security.SessionCookieReader;
 import com.pydlove.workcove.mail.application.MailService;
 import com.pydlove.workcove.mail.application.command.MailAccountCommand;
 import com.pydlove.workcove.mail.application.command.MailRuleCommand;
+import com.pydlove.workcove.mail.domain.model.MailAttachmentContent;
 import com.pydlove.workcove.mail.domain.model.MailExportedMessage;
 import com.pydlove.workcove.mail.domain.model.MailOutgoingMessage;
 import com.pydlove.workcove.mail.domain.model.MailRecipient;
@@ -13,12 +14,15 @@ import com.pydlove.workcove.mail.interfaces.dto.MailAccountResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailFolderRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailFolderResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailCreateFolderRequest;
+import com.pydlove.workcove.mail.interfaces.dto.MailDeleteRequest;
+import com.pydlove.workcove.mail.interfaces.dto.MailExportRequestResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailInboxRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailMarkAllReadRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailMessageDetailResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailMessagePageResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailMessageRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailMoveRequest;
+import com.pydlove.workcove.mail.interfaces.dto.MailOperationStatusResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailReadStateRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailReplyRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailSendRequest;
@@ -27,6 +31,8 @@ import com.pydlove.workcove.mail.interfaces.dto.MailSyncRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailSyncResponse;
 import com.pydlove.workcove.mail.interfaces.dto.MailRuleRequest;
 import com.pydlove.workcove.mail.interfaces.dto.MailRuleResponse;
+import com.pydlove.workcove.mail.interfaces.dto.MailSearchRequest;
+import com.pydlove.workcove.mail.interfaces.dto.MailSearchResultResponse;
 import com.pydlove.workcove.shared.domain.DomainException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -150,6 +156,23 @@ public class MailController {
                 body.limit() == null ? 20 : body.limit()));
     }
 
+    @PostMapping("/search")
+    public List<MailSearchResultResponse> search(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @RequestBody MailSearchRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return mailService.searchMessages(
+                        currentUserId(request),
+                        body.workspaceId(),
+                        body.query(),
+                        body.limit() == null ? 20 : body.limit())
+                .stream()
+                .map(MailSearchResultResponse::from)
+                .toList();
+    }
+
     @PostMapping("/sync")
     public MailSyncResponse sync(
             @RequestHeader(value = "X-WorkCove-Action", required = false)
@@ -261,6 +284,34 @@ public class MailController {
                 body.uid()));
     }
 
+    @PostMapping("/attachments/{attachmentIndex}")
+    public ResponseEntity<byte[]> attachment(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable int attachmentIndex,
+            @RequestBody MailMessageRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        MailAttachmentContent attachment = mailService.attachment(
+                currentUserId(request),
+                body.workspaceId(),
+                body.accountId(),
+                body.folder(),
+                body.uid(),
+                attachmentIndex);
+        return ResponseEntity.ok()
+                .contentType(mediaType(attachment.contentType()))
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment()
+                                .filename(
+                                        attachment.filename(),
+                                        StandardCharsets.UTF_8)
+                                .build()
+                                .toString())
+                .body(attachment.content());
+    }
+
     @PostMapping("/reply")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void reply(
@@ -363,22 +414,101 @@ public class MailController {
                 body.accountId(),
                 body.folder(),
                 body.uid(),
+                body.messageId(),
                 body.targetFolder());
     }
 
-    @GetMapping("/export")
-    public ResponseEntity<byte[]> export(
+    @PostMapping("/delete")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @RequestBody MailDeleteRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        mailService.deleteMessage(
+                currentUserId(request),
+                body.workspaceId(),
+                body.accountId(),
+                body.folder(),
+                body.uid(),
+                body.messageId());
+    }
+
+    @PostMapping("/export")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public MailExportRequestResponse export(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @RequestBody MailMessageRequest body,
+            HttpServletRequest request) {
+        validateAction(action);
+        return new MailExportRequestResponse(
+                mailService.requestExport(
+                        currentUserId(request),
+                        body.workspaceId(),
+                        body.accountId(),
+                        body.folder(),
+                        body.uid()).operationId());
+    }
+
+    @GetMapping("/operations/{operationId}")
+    public MailOperationStatusResponse operationStatus(
+            @PathVariable long operationId,
             @RequestParam String workspaceId,
             @RequestParam long accountId,
-            @RequestParam String folder,
-            @RequestParam String uid,
             HttpServletRequest request) {
-        MailExportedMessage exported = mailService.export(
+        return MailOperationStatusResponse.from(
+                mailService.remoteOperationStatus(
+                        currentUserId(request),
+                        workspaceId,
+                        accountId,
+                        operationId));
+    }
+
+    @GetMapping("/operations")
+    public List<MailOperationStatusResponse> operations(
+            @RequestParam String workspaceId,
+            @RequestParam long accountId,
+            @RequestParam(defaultValue = "30") int limit,
+            HttpServletRequest request) {
+        return mailService.remoteOperations(
+                        currentUserId(request),
+                        workspaceId,
+                        accountId,
+                        limit).stream()
+                .map(MailOperationStatusResponse::from)
+                .toList();
+    }
+
+    @PostMapping("/operations/{operationId}/retry")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void retryOperation(
+            @RequestHeader(value = "X-WorkCove-Action", required = false)
+            String action,
+            @PathVariable long operationId,
+            @RequestParam String workspaceId,
+            @RequestParam long accountId,
+            HttpServletRequest request) {
+        validateAction(action);
+        mailService.retryRemoteOperation(
                 currentUserId(request),
                 workspaceId,
                 accountId,
-                folder,
-                uid);
+                operationId);
+    }
+
+    @GetMapping("/export/{operationId}/download")
+    public ResponseEntity<byte[]> downloadExport(
+            @PathVariable long operationId,
+            @RequestParam String workspaceId,
+            @RequestParam long accountId,
+            HttpServletRequest request) {
+        MailExportedMessage exported = mailService.exportResult(
+                currentUserId(request),
+                workspaceId,
+                accountId,
+                operationId);
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .header(
@@ -410,6 +540,14 @@ public class MailController {
     private void validateAction(String action) {
         if (!ACTION.equals(action)) {
             throw new DomainException("不支持的邮件操作");
+        }
+    }
+
+    private MediaType mediaType(String value) {
+        try {
+            return MediaType.parseMediaType(value);
+        } catch (Exception ignored) {
+            return MediaType.APPLICATION_OCTET_STREAM;
         }
     }
 

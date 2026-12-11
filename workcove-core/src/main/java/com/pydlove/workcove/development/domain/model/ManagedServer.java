@@ -18,6 +18,7 @@ public final class ManagedServer {
     private final String hostKeyAlgorithm;
     private final String hostKeyFingerprint;
     private final String hostKeyPublicKey;
+    private final ServerInventory inventory;
     private final Instant createdAt;
     private final Instant updatedAt;
 
@@ -33,6 +34,7 @@ public final class ManagedServer {
             String hostKeyAlgorithm,
             String hostKeyFingerprint,
             String hostKeyPublicKey,
+            ServerInventory inventory,
             Instant createdAt,
             Instant updatedAt) {
         this.id = id;
@@ -52,6 +54,7 @@ public final class ManagedServer {
         this.hostKeyAlgorithm = optionalText(hostKeyAlgorithm, 64);
         this.hostKeyFingerprint = optionalText(hostKeyFingerprint, 128);
         this.hostKeyPublicKey = optionalText(hostKeyPublicKey, 8192);
+        this.inventory = inventory;
         this.createdAt = Objects.requireNonNull(createdAt, "创建时间");
         this.updatedAt = Objects.requireNonNull(updatedAt, "更新时间");
     }
@@ -77,6 +80,7 @@ public final class ManagedServer {
                 null,
                 null,
                 null,
+                null,
                 now,
                 now);
     }
@@ -95,6 +99,38 @@ public final class ManagedServer {
             String hostKeyPublicKey,
             Instant createdAt,
             Instant updatedAt) {
+        return restore(
+                id,
+                ownerId,
+                workspaceId,
+                name,
+                host,
+                port,
+                username,
+                passwordCiphertext,
+                hostKeyAlgorithm,
+                hostKeyFingerprint,
+                hostKeyPublicKey,
+                null,
+                createdAt,
+                updatedAt);
+    }
+
+    public static ManagedServer restore(
+            long id,
+            long ownerId,
+            String workspaceId,
+            String name,
+            String host,
+            int port,
+            String username,
+            String passwordCiphertext,
+            String hostKeyAlgorithm,
+            String hostKeyFingerprint,
+            String hostKeyPublicKey,
+            ServerInventory inventory,
+            Instant createdAt,
+            Instant updatedAt) {
         return new ManagedServer(
                 id,
                 ownerId,
@@ -107,6 +143,7 @@ public final class ManagedServer {
                 hostKeyAlgorithm,
                 hostKeyFingerprint,
                 hostKeyPublicKey,
+                inventory,
                 createdAt,
                 updatedAt);
     }
@@ -136,6 +173,9 @@ public final class ManagedServer {
                 host.equals(this.host) && port == this.port
                         ? hostKeyPublicKey
                         : null,
+                host.equals(this.host) && port == this.port
+                        ? inventory
+                        : null,
                 createdAt,
                 now);
     }
@@ -157,6 +197,27 @@ public final class ManagedServer {
                 algorithm,
                 fingerprint,
                 publicKey,
+                inventory,
+                createdAt,
+                now);
+    }
+
+    public ManagedServer recordInventory(
+            ServerInventory inventory,
+            Instant now) {
+        return new ManagedServer(
+                id,
+                ownerId,
+                workspaceId,
+                name,
+                host,
+                port,
+                username,
+                passwordCiphertext,
+                hostKeyAlgorithm,
+                hostKeyFingerprint,
+                hostKeyPublicKey,
+                inventory,
                 createdAt,
                 now);
     }
@@ -177,6 +238,7 @@ public final class ManagedServer {
                 hostKeyAlgorithm,
                 hostKeyFingerprint,
                 hostKeyPublicKey,
+                inventory,
                 now,
                 now);
     }
@@ -196,6 +258,7 @@ public final class ManagedServer {
                 hostKeyAlgorithm,
                 hostKeyFingerprint,
                 hostKeyPublicKey,
+                inventory,
                 createdAt,
                 now);
     }
@@ -262,6 +325,10 @@ public final class ManagedServer {
 
     public String getHostKeyPublicKey() {
         return hostKeyPublicKey;
+    }
+
+    public ServerInventory getInventory() {
+        return inventory;
     }
 
     public Instant getCreatedAt() {

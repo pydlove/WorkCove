@@ -1,14 +1,30 @@
 const CONTROL_URL = process.env.WORKCOVE_BROWSER_CONTROL_URL
 const CONTROL_TOKEN = process.env.WORKCOVE_BROWSER_CONTROL_TOKEN
+const TOOL_TIMEOUTS = {
+  browser_status: 15_000,
+  browser_snapshot: 20_000,
+  browser_open: 25_000,
+  browser_click: 25_000,
+  browser_type: 25_000,
+  browser_press: 20_000,
+  browser_wait: 40_000,
+  browser_evaluate: 20_000,
+  browser_screenshot: 30_000,
+  browser_downloads: 15_000,
+  browser_fill_credentials: 130_000,
+  capability_set_update: 120_000,
+}
 
 const SERVER_INSTRUCTIONS = [
   'Use WorkCove Browser when a task needs the user\'s logged-in web session, visual page interaction, or a browser download.',
-  'This controls the visible WorkCove desktop browser and reuses its persistent login session.',
+  'This runs in an isolated background browser without switching the page the user is currently viewing.',
+  'It reuses the WorkCove browser login session and can fill credentials from the unlocked WorkCove vault.',
   'Use capability_set_update for the app_audit capability-set workflow. It resolves the site from the WorkCove website library and the account from the unlocked vault, then can save the matching version, download its latest package, and replace CAPA_CONFIG_AISG.json.',
   'capability_set_update defaults to preview mode. Set confirm=true only after the user explicitly asks to perform the update.',
   'Call browser_open first when the browser is closed.',
-  'When a login form is visible, call browser_fill_credentials so the user can unlock and select a WorkCove vault entry. Never ask the user to paste a password into chat and never request or type a password through generic browser tools.',
-  'If browser_open returns needsUserAction=true, stop and ask the user to complete the visible certificate or login prompt before calling browser_snapshot again.',
+  'When a login form is visible, call browser_fill_credentials so WorkCove can automatically match the current website against the vault and fill the username and password. Never ask the user to paste a password into chat and never request or type a password through generic browser tools.',
+  'If browser_fill_credentials reports loginAdvanced=false, inspect loginError and ask the user only for the required CAPTCHA or second-factor action. If it reports loginAdvanced=true, continue with browser_snapshot.',
+  'If browser_open returns needsUserAction=true, stop and ask the user to complete the system certificate prompt or select a vault credential before calling browser_snapshot again.',
   'After navigation or form submission, call browser_snapshot before choosing a ref. Prefer ref-based click and type operations.',
   'Use browser_screenshot to verify visual results and browser_downloads to locate downloaded files.',
 ].join(' ')
@@ -17,7 +33,7 @@ const TOOLS = [
   {
     name: 'browser_open',
     description:
-      'Open a URL in the visible WorkCove built-in browser. Reuses the existing logged-in browser session.',
+      'Open a URL in the isolated WorkCove background browser without interrupting the user. Reuses the existing logged-in browser session.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -124,7 +140,7 @@ const TOOLS = [
   {
     name: 'browser_fill_credentials',
     description:
-      'Open the WorkCove vault picker for the current login page. If the vault is locked, the user is asked to unlock it in the app. The selected username and password are filled directly in the browser and never returned to the model.',
+      'Automatically match the current login page against WorkCove vault entries and fill the username and password. If the page already has a login session and no password field, it returns loginAdvanced=true with credentialFillSkipped=true and no user prompt. If the vault is locked, the user unlocks it in the app. Credentials are never returned to the model. The result reports loginAdvanced and loginError so you can continue after login or ask only for CAPTCHA or second-factor action.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -271,7 +287,10 @@ async function controlRequest(
       Authorization: `Bearer ${CONTROL_TOKEN}`,
       'Content-Type': 'application/json',
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body:
+      method === 'GET' || method === 'HEAD' || body === undefined
+        ? undefined
+        : JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   })
   const payload = await response.json().catch(() => ({}))
@@ -319,11 +338,7 @@ async function callTool(name, args) {
     route[0],
     route[1],
     args,
-    name === 'capability_set_update'
-      ? 120_000
-      : name === 'browser_fill_credentials'
-        ? 130_000
-        : 60_000,
+    TOOL_TIMEOUTS[name] ?? 20_000,
   )
   if (
     name === 'browser_screenshot' &&

@@ -53,6 +53,25 @@ async function walk(directory) {
 
         if (
           file.endsWith('.vue') &&
+          /class=["'][^"']*\bsettings-group\b/.test(line)
+        ) {
+          violations.push(
+            `${location} 设置卡片必须使用 SettingsCard，禁止复制 settings-group 外壳`,
+          )
+        }
+
+        if (
+          file.endsWith('.vue') &&
+          !file.endsWith('components/ui/SettingsRow.vue') &&
+          /class=["'][^"']*\bsetting-row\b/.test(line)
+        ) {
+          violations.push(
+            `${location} 设置行必须使用 SettingsRow，禁止复制 setting-row 行结构`,
+          )
+        }
+
+        if (
+          file.endsWith('.vue') &&
           /scroll-mode=["']page["']/.test(line)
         ) {
           violations.push(
@@ -67,6 +86,25 @@ async function walk(directory) {
         ) {
           violations.push(
             `${location} 业务弹窗必须使用 UiDialog / UiConfirmDialog`,
+          )
+        }
+
+        if (
+          file.endsWith('.vue') &&
+          /\bLoader(?:Circle|2)\b/.test(line)
+        ) {
+          violations.push(
+            `${location} loading 状态必须统一使用 UiFidgetSpinner`,
+          )
+        }
+
+        if (
+          file.endsWith('.vue') &&
+          !file.endsWith('components/ui/UiFidgetSpinner.vue') &&
+          /@keyframes\s+[^ {]*spin\b/i.test(line)
+        ) {
+          violations.push(
+            `${location} 禁止自定义旋转 loading，统一使用 UiFidgetSpinner`,
           )
         }
       })

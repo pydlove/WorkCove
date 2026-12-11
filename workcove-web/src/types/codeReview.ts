@@ -4,6 +4,7 @@ export type CodeReviewStatus =
   | 'passed'
   | 'issues'
   | 'failed'
+  | 'stopped'
   | 'repairing'
   | 'repair_completed'
 
@@ -17,6 +18,8 @@ export type CodeReviewFindingStatus =
   | 'confirmed'
   | 'dismissed'
   | 'ignored'
+
+export type CodeReviewOrigin = 'manual' | 'zentao-plan'
 
 export interface CodeReviewFinding {
   id: string
@@ -52,6 +55,9 @@ export interface CodeReviewRecord {
   additions: number
   deletions: number
   focus: string
+  origin: CodeReviewOrigin
+  zentaoBugId: number | null
+  zentaoBugRemoteId: string
   status: CodeReviewStatus
   summary: string
   findings: CodeReviewFinding[]
@@ -89,6 +95,9 @@ export interface CodeReviewInput {
   additions: number
   deletions: number
   focus: string
+  origin?: CodeReviewOrigin
+  zentaoBugId?: number | null
+  zentaoBugRemoteId?: string
   iteration: number
   previousReviewId?: string | null
 }

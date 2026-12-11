@@ -5,6 +5,7 @@ import com.pydlove.workcove.development.domain.model.DeploymentExecutionResult;
 import com.pydlove.workcove.development.domain.model.DeploymentExecutionStatus;
 import com.pydlove.workcove.development.domain.model.ManagedServer;
 import com.pydlove.workcove.development.domain.port.CredentialCipher;
+import com.pydlove.workcove.development.domain.port.LocalDeploymentGateway;
 import com.pydlove.workcove.development.domain.port.RemoteDeploymentGateway;
 import com.pydlove.workcove.development.domain.port.SshTerminalGateway;
 import com.pydlove.workcove.development.domain.repository.ManagedServerRepository;
@@ -15,6 +16,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 public class DeploymentExecutionService {
 
@@ -22,16 +24,22 @@ public class DeploymentExecutionService {
     private static final int MAX_FILENAME_LENGTH = 255;
     private static final int MAX_SCRIPT_BYTES = 512 * 1024;
     private static final Duration EXECUTION_TIMEOUT = Duration.ofMinutes(10);
+    private static final Duration LOCAL_EXECUTION_TIMEOUT =
+            Duration.ofMinutes(20);
+    private static final String LOCAL_DEPLOY_MARKER =
+            "# WORKCOVE_LOCAL_DEPLOY=1";
 
     private final ManagedServerRepository serverRepository;
     private final CredentialCipher credentialCipher;
     private final RemoteDeploymentGateway gateway;
+    private final LocalDeploymentGateway localGateway;
     private final Clock clock;
 
     public DeploymentExecutionService(
             ManagedServerRepository serverRepository,
             CredentialCipher credentialCipher,
             RemoteDeploymentGateway gateway,
+            LocalDeploymentGateway localGateway,
             Clock clock) {
         this.serverRepository = Objects.requireNonNull(
                 serverRepository,
@@ -42,12 +50,27 @@ public class DeploymentExecutionService {
         this.gateway = Objects.requireNonNull(
                 gateway,
                 "远程部署网关");
+        this.localGateway = Objects.requireNonNull(
+                localGateway,
+                "本地部署网关");
         this.clock = Objects.requireNonNull(clock, "时钟");
     }
 
     public DeploymentExecutionResult execute(
             long ownerId,
             DeploymentExecutionCommand command) {
+        return execute(ownerId, command, ignored -> {
+        });
+    }
+
+    public DeploymentExecutionResult execute(
+            long ownerId,
+            DeploymentExecutionCommand command,
+            Consumer<String> outputConsumer) {
+        Consumer<String> outputSink = outputConsumer == null
+                ? ignored -> {
+                }
+                : outputConsumer;
         String workspaceId = required(
                 command.workspaceId(),
                 "工作空间",
@@ -55,11 +78,15 @@ public class DeploymentExecutionService {
         if (command.serverId() == null) {
             throw new DomainException("请选择部署服务器");
         }
-        String remoteDirectory = requireRemoteDirectory(
-                command.remoteDirectory());
         String scriptFilename = requireScriptFilename(
                 command.scriptFilename());
         String scriptContent = requireScript(command.scriptContent());
+        boolean localExecution = scriptContent.lines()
+                .map(String::trim)
+                .anyMatch(LOCAL_DEPLOY_MARKER::equals);
+        String remoteDirectory = localExecution
+                ? optionalRemoteDirectory(command.remoteDirectory())
+                : requireRemoteDirectory(command.remoteDirectory());
 
         ManagedServer server = serverRepository
                 .findByIdAndOwnerIdAndWorkspaceId(
@@ -77,6 +104,53 @@ public class DeploymentExecutionService {
                                 server.getHostKeyFingerprint(),
                                 server.getHostKeyPublicKey());
         Instant startedAt = clock.instant();
+        if (localExecution) {
+            LocalDeploymentGateway.Result localResult =
+                    localGateway.execute(
+                            new SshTerminalGateway.Connection(
+                                    server.getHost(),
+                                    server.getPort(),
+                                    server.getUsername(),
+                                    credentialCipher.decrypt(
+                                            server.getPasswordCiphertext())),
+                            remoteDirectory,
+                            scriptFilename,
+                            scriptContent,
+                            LOCAL_EXECUTION_TIMEOUT,
+                            outputSink);
+            Instant finishedAt = clock.instant();
+            if (localResult.timedOut()) {
+                return new DeploymentExecutionResult(
+                        DeploymentExecutionStatus.TIMEOUT,
+                        null,
+                        "本地编译发布超时（20 分钟）",
+                        outputOrEmpty(localResult.output()),
+                        startedAt,
+                        finishedAt);
+            }
+            if (localResult.exitCode() != null
+                    && localResult.exitCode() == 0) {
+                return new DeploymentExecutionResult(
+                        DeploymentExecutionStatus.SUCCESS,
+                        0,
+                        "本地编译并发布完成（退出码 0）",
+                        outputOrEmpty(localResult.output()),
+                        startedAt,
+                        finishedAt);
+            }
+            String localSummary = localResult.exitCode() == null
+                    ? "本地部署脚本执行失败"
+                    : "本地编译发布失败（退出码 "
+                            + localResult.exitCode()
+                            + "）";
+            return new DeploymentExecutionResult(
+                    DeploymentExecutionStatus.FAILED,
+                    localResult.exitCode(),
+                    localSummary,
+                    outputOrEmpty(localResult.output()),
+                    startedAt,
+                    finishedAt);
+        }
         RemoteDeploymentGateway.Result result = gateway.execute(
                 new SshTerminalGateway.Connection(
                         server.getHost(),
@@ -88,7 +162,8 @@ public class DeploymentExecutionService {
                 remoteDirectory,
                 scriptFilename,
                 scriptContent,
-                EXECUTION_TIMEOUT);
+                EXECUTION_TIMEOUT,
+                outputSink);
         Instant finishedAt = clock.instant();
 
         if (result.hostKey() != null
@@ -142,6 +217,13 @@ public class DeploymentExecutionService {
             throw new DomainException("远程目录包含无效字符");
         }
         return directory;
+    }
+
+    private static String optionalRemoteDirectory(String value) {
+        String directory = value == null ? "" : value.trim();
+        return directory.isEmpty()
+                ? ""
+                : requireRemoteDirectory(directory);
     }
 
     private static String requireScriptFilename(String value) {

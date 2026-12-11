@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { Eye, EyeOff, KeyRound } from '@lucide/vue'
+import {
+  Eye,
+  EyeOff,
+  KeyRound,
+  Plus,
+  X,
+} from '@lucide/vue'
 import { computed, reactive, ref, watch } from 'vue'
 
 import UiButton from '@/components/ui/UiButton.vue'
@@ -7,6 +13,10 @@ import UiCombobox from '@/components/ui/UiCombobox.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import UiFormField from '@/components/ui/UiFormField.vue'
 import UiInput from '@/components/ui/UiInput.vue'
+import {
+  shortcutIconUrls,
+  sortWebsitesByUsage,
+} from '@/services/localShortcuts'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useShortcutStore } from '@/stores/useShortcutStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
@@ -15,19 +25,26 @@ import {
   type VaultEntry,
   type VaultEntryInput,
 } from '@/types/vault'
+import type { UiDialogStacking } from '@/types/ui'
 
 const props = withDefaults(
   defineProps<{
     entry?: VaultEntry | null
     categories?: string[]
     defaultCategory?: string
+    defaultName?: string
+    defaultUrl?: string
     saving?: boolean
+    stacking?: UiDialogStacking
   }>(),
   {
     entry: null,
     categories: () => [],
     defaultCategory: DEFAULT_VAULT_CATEGORY,
+    defaultName: '',
+    defaultUrl: '',
     saving: false,
+    stacking: 'default',
   },
 )
 
@@ -41,11 +58,12 @@ const shortcuts = useShortcutStore()
 const workspaces = useWorkspaceStore()
 const errorMessage = ref('')
 const passwordVisible = ref(false)
+const urlDraft = ref('')
 const form = reactive({
   name: '',
   username: '',
   password: '',
-  url: '',
+  urls: [] as string[],
   category: '',
   notes: '',
 })
@@ -53,18 +71,40 @@ const form = reactive({
 const title = computed(() =>
   props.entry ? '编辑密码' : '添加密码',
 )
-const websiteUrlOptions = computed(() =>
-  [
-    ...new Set(
-      shortcuts.websites
-        .filter(
-          (website) =>
-            website.workspaceId === workspaces.activeWorkspaceId,
-        )
-        .map((website) => website.url.trim())
-        .filter(Boolean),
+const websiteUrlOptions = computed(() => {
+  const seen = new Set<string>()
+  return sortWebsitesByUsage(
+    shortcuts.websites.filter(
+      (website) =>
+        website.workspaceId === workspaces.activeWorkspaceId,
     ),
-  ],
+  )
+    .map((website) => {
+      const url = website.url.trim()
+      return {
+        value: url,
+        label: website.name,
+        description: [website.category, url]
+          .filter(Boolean)
+          .join(' · '),
+        iconUrls: shortcutIconUrls(website),
+        keywords: [
+          website.name,
+          website.category,
+          url,
+        ].join(' '),
+      }
+    })
+    .filter((option) => {
+      if (!option.value || seen.has(option.value)) return false
+      seen.add(option.value)
+      return true
+    })
+})
+const availableWebsiteUrlOptions = computed(() =>
+  websiteUrlOptions.value.filter(
+    (option) => !form.urls.includes(option.value),
+  ),
 )
 
 watch(
@@ -76,10 +116,21 @@ watch(
 watch(
   () => props.entry,
   (entry) => {
-    form.name = entry?.name ?? ''
+    form.name = entry?.name ?? props.defaultName
     form.username = entry?.username ?? ''
     form.password = ''
-    form.url = entry?.url ?? ''
+    form.urls = [
+      ...new Set(
+        [
+          ...(entry?.urls ?? []),
+          entry?.url ?? '',
+          ...(!entry && props.defaultUrl ? [props.defaultUrl] : []),
+        ]
+          .map((url) => url.trim())
+          .filter(Boolean),
+      ),
+    ]
+    urlDraft.value = ''
     form.category =
       entry?.category ??
       props.defaultCategory ??
@@ -90,6 +141,36 @@ watch(
   },
   { immediate: true },
 )
+
+function addUrl() {
+  errorMessage.value = ''
+  const url = urlDraft.value.trim()
+  if (!url) return
+  if (url.length > 2048) {
+    errorMessage.value = '单个网址不能超过 2048 个字符'
+    return
+  }
+  if (form.urls.length >= 20) {
+    errorMessage.value = '一个密码条目最多关联 20 个网站'
+    return
+  }
+  if (
+    form.urls.some(
+      (item) =>
+        item.trim().toLocaleLowerCase('en-US') ===
+        url.toLocaleLowerCase('en-US'),
+    )
+  ) {
+    errorMessage.value = '这个网址已经关联过了'
+    return
+  }
+  form.urls.push(url)
+  urlDraft.value = ''
+}
+
+function removeUrl(url: string) {
+  form.urls = form.urls.filter((item) => item !== url)
+}
 
 function submit() {
   errorMessage.value = ''
@@ -109,11 +190,13 @@ function submit() {
     errorMessage.value = '分类不能超过 24 个字符'
     return
   }
+  if (urlDraft.value.trim()) addUrl()
+  if (errorMessage.value) return
   emit('save', {
     name: form.name,
     username: form.username,
     password: form.password,
-    url: form.url.trim(),
+    urls: [...form.urls],
     category: form.category,
     notes: form.notes,
   })
@@ -124,7 +207,10 @@ function submit() {
   <UiDialog
     :title="title"
     description="密码会加密保存，列表只展示账号信息，查看密码需要先验证身份。"
+    size="wide"
+    height="tall"
     initial-focus="#vault-entry-name"
+    :stacking="stacking"
     @close="emit('close')"
   >
     <form
@@ -209,20 +295,57 @@ function submit() {
         </UiFormField>
 
         <UiFormField
-          label="网址"
+          label="关联网站"
           control-id="vault-entry-url"
-          hint="可选，可从网址库选择，也可直接输入"
+          hint="一个密码可以关联多个网站，登录时按当前页面网址自动匹配"
           layout="dialog"
         >
-          <UiCombobox
-            id="vault-entry-url"
-            v-model="form.url"
-            :options="websiteUrlOptions"
-            :maxlength="2048"
-            aria-label="密码条目网址"
-            empty-text="可直接输入网址"
-            placeholder="选择已有网址或直接输入"
-          />
+          <div
+            class="vault-entry-form__url-editor"
+            @keydown.enter.stop.prevent="addUrl"
+          >
+            <div
+              v-if="form.urls.length"
+              class="vault-entry-form__url-list"
+            >
+              <span
+                v-for="url in form.urls"
+                :key="url"
+                class="vault-entry-form__url-chip"
+                :title="url"
+              >
+                <span>{{ url.replace(/^https?:\/\//, '') }}</span>
+                <button
+                  type="button"
+                  :aria-label="`移除 ${url}`"
+                  title="移除"
+                  @click="removeUrl(url)"
+                >
+                  <X :size="11" />
+                </button>
+              </span>
+            </div>
+            <div class="vault-entry-form__url-add">
+              <UiCombobox
+                id="vault-entry-url"
+                v-model="urlDraft"
+                :options="availableWebsiteUrlOptions"
+                :maxlength="2048"
+                aria-label="密码条目关联网站"
+                empty-text="可直接输入网址"
+                placeholder="选择网址库或输入网址"
+              />
+              <UiButton
+                type="button"
+                size="lg"
+                :disabled="!urlDraft.trim() || form.urls.length >= 20"
+                @click="addUrl"
+              >
+                <Plus :size="13" />
+                添加
+              </UiButton>
+            </div>
+          </div>
         </UiFormField>
 
         <UiFormField
@@ -315,6 +438,67 @@ function submit() {
 .vault-entry-form__password button:hover {
   color: var(--icon-hover);
   background: var(--hover-bg);
+}
+
+.vault-entry-form__url-editor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.vault-entry-form__url-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vault-entry-form__url-chip {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 26px;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 9px;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  background: var(--surface-inset);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-badge);
+}
+
+.vault-entry-form__url-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-entry-form__url-chip > button {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--text-subtle);
+  background: transparent;
+  border-radius: var(--radius-badge);
+  place-items: center;
+}
+
+.vault-entry-form__url-chip > button:hover {
+  color: var(--text);
+  background: var(--hover-bg);
+}
+
+.vault-entry-form__url-add {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+
+.vault-entry-form__url-add > :first-child {
+  min-width: 0;
 }
 
 .vault-entry-form textarea {

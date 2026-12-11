@@ -2,6 +2,7 @@ package com.pydlove.workcove.development.application;
 
 import com.pydlove.workcove.development.domain.model.GitBranchInfo;
 import com.pydlove.workcove.development.domain.model.GitCommitInfo;
+import com.pydlove.workcove.development.domain.model.GitDiscoveredRepository;
 import com.pydlove.workcove.development.domain.model.GitFileContent;
 import com.pydlove.workcove.development.domain.model.GitOperationCommand;
 import com.pydlove.workcove.development.domain.model.GitOperationResult;
@@ -38,6 +39,16 @@ public class GitRepositoryService {
 
     public GitRepositoryStatus inspect(String rawPath) {
         return gateway.inspect(normalizePath(rawPath));
+    }
+
+    public List<GitDiscoveredRepository> discover(
+            String rawPath,
+            String rawQuery) {
+        String query = value(rawQuery);
+        if (query.isEmpty() || query.length() > 300) {
+            throw new DomainException("请输入有效的提交识别关键字");
+        }
+        return gateway.discover(normalizePath(rawPath), query);
     }
 
     public List<GitBranchInfo> branches(String rawPath) {

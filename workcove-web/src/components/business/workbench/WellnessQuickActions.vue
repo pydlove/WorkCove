@@ -44,16 +44,11 @@ const open = ref(false)
 const now = ref(new Date())
 const historyOpen = ref(false)
 const reminderSettingsOpen = ref(false)
+let dayRefreshTimer: number | null = null
 
 const today = computed(() => localDateKey(now.value))
 const summary = computed(() =>
   wellnessDaySummary(wellness.data, today.value, now.value),
-)
-const waterProgress = computed(() =>
-  Math.min(100, (summary.value.water / WATER_GOAL) * 100),
-)
-const movementProgress = computed(() =>
-  Math.min(100, (summary.value.movements / MOVEMENT_GOAL) * 100),
 )
 const workStatusLabel = computed(() =>
   summary.value.activeWorkStartedAt
@@ -141,27 +136,96 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshDay()
+}
+
 onMounted(() => {
+  refreshDay()
+  dayRefreshTimer = window.setInterval(refreshDay, 30_000)
   document.addEventListener('pointerdown', handlePointerDown)
+  document.addEventListener(
+    'visibilitychange',
+    handleVisibilityChange,
+  )
   window.addEventListener('keydown', handleKeydown)
 })
 
 onBeforeUnmount(() => {
+  if (dayRefreshTimer !== null) window.clearInterval(dayRefreshTimer)
   document.removeEventListener('pointerdown', handlePointerDown)
+  document.removeEventListener(
+    'visibilitychange',
+    handleVisibilityChange,
+  )
   window.removeEventListener('keydown', handleKeydown)
 })
 </script>
 
 <template>
   <div ref="root" class="wellness-quick-actions">
+    <div
+      class="wellness-quick-actions__direct"
+      role="group"
+      aria-label="健康快捷记录"
+    >
+      <button
+        class="wellness-quick-actions__action is-water"
+        type="button"
+        aria-label="记录喝了一杯水"
+        :title="`记录喝水 · 今日 ${summary.water} / ${WATER_GOAL}，点击 +1`"
+        @click="recordAction('water')"
+      >
+        <Droplets :size="14" />
+        <small
+          class="wellness-quick-actions__count"
+          aria-hidden="true"
+        >
+          {{ summary.water }}
+        </small>
+      </button>
+
+      <button
+        class="wellness-quick-actions__action is-movement"
+        type="button"
+        aria-label="记录一次工位活动"
+        :title="`记录活动 · 今日 ${summary.movements} / ${MOVEMENT_GOAL}，点击 +1`"
+        @click="recordAction('stand')"
+      >
+        <Footprints :size="14" />
+        <small
+          class="wellness-quick-actions__count"
+          aria-hidden="true"
+        >
+          {{ summary.movements }}
+        </small>
+      </button>
+
+      <button
+        class="wellness-quick-actions__action is-restroom"
+        type="button"
+        aria-label="记录去洗手间"
+        :title="`记录洗手间 · 今日 ${summary.restroom} 次，点击 +1`"
+        @click="recordAction('restroom')"
+      >
+        <DoorOpen :size="14" />
+        <small
+          class="wellness-quick-actions__count"
+          aria-hidden="true"
+        >
+          {{ summary.restroom }}
+        </small>
+      </button>
+    </div>
+
     <button
       ref="triggerButton"
       class="wellness-quick-actions__trigger"
       type="button"
-      aria-label="打开健康快捷操作"
+      aria-label="打开休息、记录与提醒设置"
       aria-controls="wellness-quick-actions-panel"
       :aria-expanded="open"
-      title="健康快捷操作"
+      title="休息、记录与提醒设置"
       @click="togglePanel"
     >
       <Coffee :size="15" />
@@ -200,69 +264,6 @@ onBeforeUnmount(() => {
             <X :size="14" />
           </button>
         </header>
-
-        <div class="wellness-quick-actions__list">
-          <button
-            class="wellness-quick-actions__action is-water"
-            type="button"
-            aria-label="记录喝了一杯水"
-            @click="recordAction('water')"
-          >
-            <span class="wellness-quick-actions__icon">
-              <Droplets :size="15" />
-            </span>
-            <span class="wellness-quick-actions__copy">
-              <span class="wellness-quick-actions__line">
-                <strong>喝水</strong>
-                <small>{{ summary.water }} / {{ WATER_GOAL }}</small>
-              </span>
-              <span class="wellness-quick-actions__progress" aria-hidden="true">
-                <i :style="{ width: `${waterProgress}%` }" />
-              </span>
-            </span>
-            <span class="wellness-quick-actions__add">+1</span>
-          </button>
-
-          <button
-            class="wellness-quick-actions__action is-movement"
-            type="button"
-            aria-label="记录一次工位活动"
-            @click="recordAction('stand')"
-          >
-            <span class="wellness-quick-actions__icon">
-              <Footprints :size="15" />
-            </span>
-            <span class="wellness-quick-actions__copy">
-              <span class="wellness-quick-actions__line">
-                <strong>活动</strong>
-                <small>{{ summary.movements }} / {{ MOVEMENT_GOAL }}</small>
-              </span>
-              <span class="wellness-quick-actions__progress" aria-hidden="true">
-                <i :style="{ width: `${movementProgress}%` }" />
-              </span>
-            </span>
-            <span class="wellness-quick-actions__add">+1</span>
-          </button>
-
-          <button
-            class="wellness-quick-actions__action is-restroom"
-            type="button"
-            aria-label="记录去洗手间"
-            @click="recordAction('restroom')"
-          >
-            <span class="wellness-quick-actions__icon">
-              <DoorOpen :size="15" />
-            </span>
-            <span class="wellness-quick-actions__copy">
-              <span class="wellness-quick-actions__line">
-                <strong>洗手间</strong>
-                <small>{{ summary.restroom }} 次</small>
-                <em>按需</em>
-              </span>
-            </span>
-            <span class="wellness-quick-actions__add">+1</span>
-          </button>
-        </div>
 
         <footer class="wellness-quick-actions__footer">
           <button
@@ -304,6 +305,20 @@ onBeforeUnmount(() => {
 .wellness-quick-actions {
   position: relative;
   display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wellness-quick-actions__direct {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 .wellness-quick-actions__trigger {
@@ -422,32 +437,40 @@ onBeforeUnmount(() => {
   background: var(--hover-bg);
 }
 
-.wellness-quick-actions__list {
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
-}
-
 .wellness-quick-actions__action {
   --wellness-quick-tone: var(--accent);
 
+  position: relative;
   display: grid;
-  width: 100%;
-  min-height: 52px;
-  grid-template-columns: 28px minmax(0, 1fr) 32px;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 6px 4px;
-  text-align: left;
-  background: transparent;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  color: var(--wellness-quick-tone);
+  background: color-mix(
+    in srgb,
+    var(--wellness-quick-tone) 11%,
+    transparent
+  );
   border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(
+      in srgb,
+      var(--wellness-quick-tone) 28%,
+      transparent
+    );
+  place-items: center;
 }
 
-.wellness-quick-actions__action + .wellness-quick-actions__action {
-  border-top: 1px solid var(--line-soft);
+.wellness-quick-actions__action > svg {
+  transform: translate(-1px, 2px);
 }
 
 .wellness-quick-actions__action:hover {
-  background: var(--hover-bg);
+  background: color-mix(
+    in srgb,
+    var(--wellness-quick-tone) 18%,
+    transparent
+  );
 }
 
 .wellness-quick-actions__action.is-movement {
@@ -458,87 +481,29 @@ onBeforeUnmount(() => {
   --wellness-quick-tone: var(--system-orange);
 }
 
-.wellness-quick-actions__icon {
-  display: grid;
-  width: 28px;
-  height: 28px;
+.wellness-quick-actions__count {
+  position: absolute;
+  top: -4px;
+  right: -3px;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 3px;
   color: var(--wellness-quick-tone);
-  background: color-mix(
-    in srgb,
-    var(--wellness-quick-tone) 10%,
-    transparent
-  );
-  border-radius: var(--radius-control);
-  place-items: center;
-}
-
-.wellness-quick-actions__copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.wellness-quick-actions__line {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.wellness-quick-actions__line strong {
-  color: var(--text);
-  font-size: var(--font-caption);
-  font-weight: var(--weight-emphasis);
-}
-
-.wellness-quick-actions__line small {
-  overflow: hidden;
-  color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: var(--font-caption);
+  font-size: 11px;
+  font-weight: var(--weight-emphasis);
+  line-height: 13px;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wellness-quick-actions__line em {
-  color: var(--text-subtle);
-  font-size: var(--font-caption);
-  font-style: normal;
-}
-
-.wellness-quick-actions__progress {
-  display: block;
-  width: 100%;
-  height: 3px;
-  overflow: hidden;
-  background: var(--line-soft);
-  border-radius: var(--radius-badge);
-}
-
-.wellness-quick-actions__progress i {
-  display: block;
-  height: 100%;
-  background: var(--wellness-quick-tone);
-  border-radius: inherit;
-  transition: width var(--duration-fast) var(--ease-apple);
-}
-
-.wellness-quick-actions__add {
-  display: grid;
-  height: 24px;
-  color: var(--wellness-quick-tone);
-  font-family: var(--font-mono);
-  font-size: var(--font-caption);
-  font-weight: var(--weight-emphasis);
-  background: color-mix(
+  text-align: center;
+  background: var(--canvas-raised);
+  border: 1px solid color-mix(
     in srgb,
-    var(--wellness-quick-tone) 8%,
-    transparent
+    var(--wellness-quick-tone) 32%,
+    var(--line-soft)
   );
-  border-radius: var(--radius-control);
-  place-items: center;
+  border-radius: var(--radius-panel);
+  box-shadow: 0 0 0 1px var(--control-bg);
+  white-space: nowrap;
 }
 
 .wellness-quick-actions__footer {

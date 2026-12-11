@@ -16,3 +16,9 @@ export interface RegisterInput {
   password: string
   confirmPassword: string
 }
+
+export interface ChangePasswordInput {
+  currentPassword: string
+  newPassword: string
+  confirmPassword: string
+}

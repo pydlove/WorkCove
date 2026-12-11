@@ -35,7 +35,10 @@ async function create() {
   creating.value = true
   try {
     const folder = await mail.createFolder(value)
-    emit('notify', `文件夹「${folder.name}」已创建`)
+    emit(
+      'notify',
+      `文件夹「${folder.name}」已创建，正在后台同步`,
+    )
     emit('created', folder)
     emit('close')
   } catch (error) {
@@ -67,7 +70,7 @@ async function create() {
       <UiFormField
         label="文件夹名称"
         control-id="mail-folder-name"
-        hint="名称创建后可在 Foxmail 和其他 IMAP 客户端同步看到"
+        hint="工作台会立即创建，并通过后台队列同步到 IMAP 服务器"
         required
       >
         <UiInput

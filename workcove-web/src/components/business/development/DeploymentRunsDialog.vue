@@ -1,9 +1,16 @@
 <script setup lang="ts">
 import { Clock3, TerminalSquare } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import {
+  computed,
+  nextTick,
+  onMounted,
+  ref,
+  watch,
+} from 'vue'
 
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
+import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
 import type {
   DeploymentConfig,
   DeploymentRun,
@@ -30,14 +37,31 @@ const selectedRun = computed(
     orderedRuns.value[0] ??
     null,
 )
+const logPanel = ref<HTMLPreElement | null>(null)
+
+async function scrollLogToBottom() {
+  await nextTick()
+  const panel = logPanel.value
+  if (panel) panel.scrollTop = panel.scrollHeight
+}
+
+watch(
+  () => selectedRun.value?.output,
+  scrollLogToBottom,
+  { flush: 'post' },
+)
+
+onMounted(scrollLogToBottom)
 
 function statusLabel(run: DeploymentRun) {
+  if (run.status === 'RUNNING') return '执行中'
   if (run.status === 'SUCCESS') return '成功'
   if (run.status === 'TIMEOUT') return '超时'
   return '失败'
 }
 
-function formatTime(value: string) {
+function formatTime(value: string | null) {
+  if (!value) return '执行中'
   return new Date(value).toLocaleString('zh-CN', {
     month: '2-digit',
     day: '2-digit',
@@ -51,7 +75,7 @@ function formatTime(value: string) {
 <template>
   <UiDialog
     :title="`${deployment.name} · 执行记录`"
-    description="记录最近一次部署脚本在服务器上的执行结果和输出。"
+    description="部署任务在后台执行，日志会持续更新；关闭窗口不会中断任务。"
     size="wide"
     height="tall"
     initial-focus=".deployment-runs__close"
@@ -73,6 +97,10 @@ function formatTime(value: string) {
               class="deployment-runs__status"
               :class="`deployment-runs__status--${run.status.toLowerCase()}`"
             >
+              <UiFidgetSpinner
+                v-if="run.status === 'RUNNING'"
+                :size="11"
+              />
               {{ statusLabel(run) }}
             </span>
             <span class="deployment-runs__summary">
@@ -96,7 +124,12 @@ function formatTime(value: string) {
               {{ formatTime(selectedRun.finishedAt) }}
             </small>
           </div>
-          <pre>{{ selectedRun.output || '脚本没有输出。' }}</pre>
+          <pre ref="logPanel">{{
+            selectedRun.output ||
+            (selectedRun.status === 'RUNNING'
+              ? '正在启动部署脚本，等待日志输出…'
+              : '脚本没有输出。')
+          }}</pre>
         </div>
       </div>
 
@@ -169,7 +202,11 @@ function formatTime(value: string) {
 }
 
 .deployment-runs__status {
+  display: inline-flex;
   min-width: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   padding: 3px 6px;
   color: var(--text-muted);
   font-size: 11px;
@@ -177,6 +214,11 @@ function formatTime(value: string) {
   text-align: center;
   background: var(--surface-inset);
   border-radius: var(--radius-badge);
+}
+
+.deployment-runs__status--running {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .deployment-runs__status--success {

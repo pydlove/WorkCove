@@ -35,6 +35,7 @@ import { useAuthStore } from '@/stores/useAuthStore'
 import { useCodexStore } from '@/stores/useCodexStore'
 import { useWorkDirectoryStore } from '@/stores/useWorkDirectoryStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import {
   DEFAULT_WORK_DIRECTORY_CATEGORY,
   type WorkDirectory,
@@ -43,6 +44,11 @@ import {
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const session = useAuthStore()
@@ -116,6 +122,25 @@ const {
 } = usePagination(
   filteredDirectories,
   () => `${searchQuery.value}\n${selectedCategory.value}`,
+)
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    selectedCategory.value = '全部'
+    searchQuery.value = request.text
+    if (
+      workspaceDirectories.value.some(
+        (directory) => directory.id === request.targetId,
+      )
+    ) {
+      selectedDirectoryId.value = request.targetId
+    }
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
 )
 
 const defaultDialogCategory = computed(() =>

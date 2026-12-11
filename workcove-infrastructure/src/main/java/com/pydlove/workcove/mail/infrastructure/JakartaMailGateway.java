@@ -1,6 +1,7 @@
 package com.pydlove.workcove.mail.infrastructure;
 
 import com.pydlove.workcove.mail.domain.model.MailAttachment;
+import com.pydlove.workcove.mail.domain.model.MailAttachmentContent;
 import com.pydlove.workcove.mail.domain.model.MailConnectionSettings;
 import com.pydlove.workcove.mail.domain.model.MailExportedMessage;
 import com.pydlove.workcove.mail.domain.model.MailFolder;
@@ -62,6 +63,7 @@ public final class JakartaMailGateway implements MailGateway {
             "version", "0.2.6",
             "vendor", "pydlove");
     private static final int MAX_TEXT_BYTES = 1024 * 1024;
+    private static final int MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
     private static final int MAX_PREVIEW_LENGTH = 180;
     private static final int SYNC_MESSAGE_LIMIT = 200;
     private static final int FETCH_BATCH_SIZE = 40;
@@ -116,7 +118,12 @@ public final class JakartaMailGateway implements MailGateway {
                 throw new DomainException("邮件服务器不支持创建文件夹");
             }
             if (folder.exists()) {
-                throw new DomainException("同名邮件文件夹已经存在");
+                return new MailFolder(
+                        name,
+                        folder.getFullName(),
+                        MailFolderRole.CUSTOM,
+                        0,
+                        0);
             }
             if (!folder.create(Folder.HOLDS_MESSAGES)) {
                 throw new DomainException("邮件服务器拒绝创建文件夹");
@@ -236,12 +243,16 @@ public final class JakartaMailGateway implements MailGateway {
     public MailMessageDetail message(
             MailConnectionSettings settings,
             String folderPath,
-            String uid) {
+            String uid,
+            String messageId) {
         try (Mailbox mailbox = openFolder(
                 settings,
                 folderPath,
                 Folder.READ_ONLY)) {
-            Message message = messageByUid(mailbox.folder(), uid);
+            Message message = messageByUidOrMessageId(
+                    mailbox.folder(),
+                    uid,
+                    messageId);
             ParsedContent parsed = extractContent(message);
             MailAddress from = firstAddress(message.getFrom());
             String html = parsed.html().isBlank()
@@ -269,6 +280,40 @@ public final class JakartaMailGateway implements MailGateway {
             throw exception;
         } catch (Exception exception) {
             throw mailFailure("无法读取邮件正文", exception);
+        }
+    }
+
+    @Override
+    public MailAttachmentContent attachment(
+            MailConnectionSettings settings,
+            String folderPath,
+            String uid,
+            String messageId,
+            int attachmentIndex) {
+        if (attachmentIndex < 0) {
+            throw new DomainException("附件编号无效");
+        }
+        try (Mailbox mailbox = openFolder(
+                settings,
+                folderPath,
+                Folder.READ_ONLY)) {
+            Message message = messageByUidOrMessageId(
+                    mailbox.folder(),
+                    uid,
+                    messageId);
+            MailAttachmentContent content = findAttachment(
+                    message,
+                    attachmentIndex,
+                    new int[] { 0 },
+                    0);
+            if (content == null) {
+                throw new DomainException("附件不存在或已被删除");
+            }
+            return content;
+        } catch (DomainException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw mailFailure("无法读取邮件附件", exception);
         }
     }
 
@@ -377,6 +422,7 @@ public final class JakartaMailGateway implements MailGateway {
             MailConnectionSettings settings,
             String folderPath,
             String uid,
+            String messageId,
             String targetFolderPath) {
         if (folderPath.equalsIgnoreCase(targetFolderPath)) {
             throw new DomainException("邮件已经在目标目录中");
@@ -395,7 +441,18 @@ public final class JakartaMailGateway implements MailGateway {
                     target.open(Folder.READ_WRITE);
                     opened = true;
                 }
-                Message message = messageByUid(mailbox.folder(), uid);
+                Message message;
+                try {
+                    message = messageByUidOrMessageId(
+                            mailbox.folder(),
+                            uid,
+                            messageId);
+                } catch (DomainException exception) {
+                    if (findMessageByMessageId(target, messageId) != null) {
+                        return;
+                    }
+                    throw exception;
+                }
                 mailbox.folder().copyMessages(
                         new Message[] {message},
                         target);
@@ -417,12 +474,16 @@ public final class JakartaMailGateway implements MailGateway {
     public MailExportedMessage export(
             MailConnectionSettings settings,
             String folderPath,
-            String uid) {
+            String uid,
+            String messageId) {
         try (Mailbox mailbox = openFolder(
                 settings,
                 folderPath,
                 Folder.READ_ONLY)) {
-            Message message = messageByUid(mailbox.folder(), uid);
+            Message message = messageByUidOrMessageId(
+                    mailbox.folder(),
+                    uid,
+                    messageId);
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             message.writeTo(output);
             byte[] content = output.toByteArray();
@@ -941,6 +1002,56 @@ public final class JakartaMailGateway implements MailGateway {
         return message;
     }
 
+    private static Message messageByUidOrMessageId(
+            Folder folder,
+            String uid,
+            String messageId) throws MessagingException {
+        if (!(folder instanceof UIDFolder uidFolder)) {
+            throw new DomainException("当前邮件服务器不支持 UID 收信");
+        }
+        String expected = normalizedMessageId(messageId);
+        try {
+            long value = Long.parseLong(uid);
+            Message message = uidFolder.getMessageByUID(value);
+            if (message != null) {
+                String actual = normalizedMessageId(
+                        safeHeader(message, "Message-ID"));
+                if (expected.isBlank() || expected.equals(actual)) {
+                    return message;
+                }
+            }
+        } catch (NumberFormatException ignored) {
+            // Fall through to Message-ID when the cached UID is malformed.
+        }
+
+        if (expected.isBlank()) {
+            throw new DomainException("邮件已在服务器上更新，请刷新邮件列表后重试");
+        }
+        Message message = findMessageByMessageId(folder, expected);
+        if (message != null) return message;
+        throw new DomainException("邮件已在服务器上更新，请刷新邮件列表后重试");
+    }
+
+    private static Message findMessageByMessageId(
+            Folder folder,
+            String messageId) throws MessagingException {
+        String expected = normalizedMessageId(messageId);
+        if (expected.isBlank()) return null;
+        Message[] messages = folder.getMessages();
+        if (messages.length > 0) {
+            FetchProfile profile = new FetchProfile();
+            profile.add(FetchProfile.Item.ENVELOPE);
+            fetchInBatches(folder, messages, profile);
+        }
+        for (Message message : messages) {
+            if (expected.equals(normalizedMessageId(
+                    safeHeader(message, "Message-ID")))) {
+                return message;
+            }
+        }
+        return null;
+    }
+
     private static ParsedContent extractContent(Part part)
             throws MessagingException, IOException {
         Extraction extraction = new Extraction();
@@ -956,14 +1067,9 @@ public final class JakartaMailGateway implements MailGateway {
             Extraction extraction,
             int depth) throws MessagingException, IOException {
         if (depth > 12) return;
-        String disposition = part.getDisposition();
-        String filename = decodedFilename(part.getFileName());
-        if (Part.ATTACHMENT.equalsIgnoreCase(disposition)
-                || (!filename.isBlank()
-                && !part.isMimeType("text/plain")
-                && !part.isMimeType("text/html"))) {
+        if (isAttachmentPart(part)) {
             extraction.attachments.add(new MailAttachment(
-                    filename,
+                    decodedFilename(part.getFileName()),
                     part.getContentType(),
                     Math.max(0, part.getSize())));
             return;
@@ -988,6 +1094,68 @@ public final class JakartaMailGateway implements MailGateway {
                 BodyPart child = multipart.getBodyPart(index);
                 extract(child, extraction, depth + 1);
             }
+        }
+    }
+
+    private static MailAttachmentContent findAttachment(
+            Part part,
+            int targetIndex,
+            int[] currentIndex,
+            int depth) throws MessagingException, IOException {
+        if (depth > 12) return null;
+        if (isAttachmentPart(part)) {
+            int index = currentIndex[0]++;
+            if (index != targetIndex) return null;
+            String filename = decodedFilename(part.getFileName());
+            return new MailAttachmentContent(
+                    filename.isBlank()
+                            ? "attachment-" + (index + 1)
+                            : filename,
+                    baseContentType(part.getContentType()),
+                    readAttachment(part));
+        }
+        Object content = part.getContent();
+        if (content instanceof Multipart multipart) {
+            for (int index = 0; index < multipart.getCount(); index++) {
+                MailAttachmentContent attachment = findAttachment(
+                        multipart.getBodyPart(index),
+                        targetIndex,
+                        currentIndex,
+                        depth + 1);
+                if (attachment != null) return attachment;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isAttachmentPart(Part part)
+            throws MessagingException {
+        String disposition = part.getDisposition();
+        String filename = decodedFilename(part.getFileName());
+        return Part.ATTACHMENT.equalsIgnoreCase(disposition)
+                || (!filename.isBlank()
+                && !part.isMimeType("text/plain")
+                && !part.isMimeType("text/html"));
+    }
+
+    private static byte[] readAttachment(Part part)
+            throws MessagingException, IOException {
+        try (InputStream input = part.getInputStream()) {
+            byte[] bytes = input.readNBytes(MAX_ATTACHMENT_BYTES + 1);
+            if (bytes.length > MAX_ATTACHMENT_BYTES) {
+                throw new DomainException("附件超过 100MB，无法下载");
+            }
+            return bytes;
+        }
+    }
+
+    private static String baseContentType(String value) {
+        try {
+            return new ContentType(value)
+                    .getBaseType()
+                    .toLowerCase(Locale.ROOT);
+        } catch (Exception ignored) {
+            return "application/octet-stream";
         }
     }
 
@@ -1108,6 +1276,13 @@ public final class JakartaMailGateway implements MailGateway {
         return normalized.length() > 998
                 ? normalized.substring(0, 998)
                 : normalized;
+    }
+
+    private static String normalizedMessageId(String value) {
+        return headerValue(value)
+                .replace("<", "")
+                .replace(">", "")
+                .toLowerCase(Locale.ROOT);
     }
 
     private static String replySubject(String subject) {

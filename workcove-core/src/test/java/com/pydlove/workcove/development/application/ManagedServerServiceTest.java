@@ -3,7 +3,9 @@ package com.pydlove.workcove.development.application;
 import com.pydlove.workcove.development.domain.model.ManagedServer;
 import com.pydlove.workcove.development.domain.model.ServerTool;
 import com.pydlove.workcove.development.domain.port.CredentialCipher;
+import com.pydlove.workcove.development.domain.port.ServerInventoryGateway;
 import com.pydlove.workcove.development.domain.port.ServerLauncher;
+import com.pydlove.workcove.development.domain.port.SshTerminalGateway;
 import com.pydlove.workcove.development.domain.repository.ManagedServerRepository;
 import com.pydlove.workcove.shared.domain.DomainException;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,7 @@ class ManagedServerServiceTest {
             repository,
             new PassThroughCipher(),
             new NoopLauncher(),
+            new StubInventoryGateway(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
@@ -104,6 +107,21 @@ class ManagedServerServiceTest {
         assertEquals("server-a", moved.name());
     }
 
+    @Test
+    void probesAndPersistsServerInventory() {
+        var probed = service.probeInventory(
+                OWNER_ID,
+                "default",
+                1L);
+
+        assertEquals(8, probed.inventory().cpuCores());
+        assertEquals(16L * 1024 * 1024 * 1024, probed.inventory().memoryBytes());
+        assertEquals(256L * 1024 * 1024 * 1024, probed.inventory().diskBytes());
+        assertEquals("Intel Xeon", probed.inventory().cpuModel());
+        assertEquals("Ubuntu 24.04", probed.inventory().operatingSystem());
+        assertEquals(NOW, probed.inventory().probedAt());
+    }
+
     private static final class PassThroughCipher implements CredentialCipher {
         @Override
         public String encrypt(String rawValue) {
@@ -120,6 +138,27 @@ class ManagedServerServiceTest {
         @Override
         public LaunchResult open(ServerConnection connection, ServerTool tool) {
             return new LaunchResult(false);
+        }
+    }
+
+    private static final class StubInventoryGateway
+            implements ServerInventoryGateway {
+
+        @Override
+        public Snapshot inspect(
+                SshTerminalGateway.Connection connection,
+                SshTerminalGateway.HostKey expectedHostKey) {
+            assertEquals("10.0.0.1", connection.host());
+            assertEquals(22, connection.port());
+            assertEquals("alice", connection.username());
+            assertEquals("encrypted", connection.password());
+            return new Snapshot(
+                    "Ubuntu 24.04",
+                    "x86_64",
+                    "Intel Xeon",
+                    8,
+                    16L * 1024 * 1024 * 1024,
+                    256L * 1024 * 1024 * 1024);
         }
     }
 

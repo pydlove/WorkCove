@@ -19,10 +19,16 @@ import UiConfirmDialog from '@/components/ui/UiConfirmDialog.vue'
 import UiSearchInput from '@/components/ui/UiSearchInput.vue'
 import { useTestEnvironmentStore } from '@/stores/useTestEnvironmentStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type { TestEnvironment } from '@/types/testEnvironment'
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const workspaces = useWorkspaceStore()
@@ -50,6 +56,17 @@ const filteredEnvironments = computed(() => {
       .includes(query),
   )
 })
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    searchQuery.value = request.text
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
+)
 
 watch(
   () => workspaces.activeWorkspaceId,

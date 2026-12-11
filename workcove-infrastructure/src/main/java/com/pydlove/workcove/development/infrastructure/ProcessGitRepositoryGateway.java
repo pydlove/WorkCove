@@ -4,6 +4,7 @@ import com.pydlove.workcove.development.domain.model.GitBranchInfo;
 import com.pydlove.workcove.development.domain.model.GitAuthorStatistics;
 import com.pydlove.workcove.development.domain.model.GitChangedFile;
 import com.pydlove.workcove.development.domain.model.GitCommitInfo;
+import com.pydlove.workcove.development.domain.model.GitDiscoveredRepository;
 import com.pydlove.workcove.development.domain.model.GitFileContent;
 import com.pydlove.workcove.development.domain.model.GitHourStatistics;
 import com.pydlove.workcove.development.domain.model.GitMonthStatistics;
@@ -22,8 +23,11 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.FileVisitResult;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
@@ -98,6 +102,165 @@ public final class ProcessGitRepositoryGateway implements GitRepositoryGateway {
                 mergeInProgress(rootPath),
                 summary.changedFiles(),
                 summary.conflictFiles());
+    }
+
+    @Override
+    public List<GitDiscoveredRepository> discover(
+            String path,
+            String query) {
+        Path root;
+        try {
+            root = Path.of(path).toRealPath();
+        } catch (Exception exception) {
+            throw new DomainException("Git 仓库目录不存在或无法访问", exception);
+        }
+        if (!Files.isDirectory(root)) {
+            throw new DomainException("Git 仓库路径必须是目录");
+        }
+        String keyword = query == null ? "" : query.trim();
+        if (keyword.isEmpty()) return List.of();
+
+        Set<String> skippedDirectories = Set.of(
+                "node_modules",
+                "target",
+                "build",
+                "dist",
+                "vendor",
+                ".cache",
+                ".idea",
+                ".codex-tmp");
+        List<Path> repositories = new ArrayList<>();
+        try {
+            Files.walkFileTree(
+                    root,
+                    Set.of(),
+                    6,
+                    new SimpleFileVisitor<>() {
+                        @Override
+                        public FileVisitResult preVisitDirectory(
+                                Path directory,
+                                BasicFileAttributes attributes) {
+                            String name = directory.getFileName() == null
+                                    ? ""
+                                    : directory.getFileName().toString();
+                            if (".git".equals(name)) {
+                                Path repository = directory.getParent();
+                                if (repository != null
+                                        && !repositories.contains(repository)) {
+                                    repositories.add(repository);
+                                }
+                                return repositories.size() >= 40
+                                        ? FileVisitResult.TERMINATE
+                                        : FileVisitResult.SKIP_SUBTREE;
+                            }
+                            if (!directory.equals(root)
+                                    && skippedDirectories.contains(name)) {
+                                return FileVisitResult.SKIP_SUBTREE;
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+        } catch (IOException exception) {
+            throw new DomainException("无法扫描 Git 仓库目录", exception);
+        }
+
+        List<GitDiscoveredRepository> discovered = new ArrayList<>();
+        for (Path repository : repositories) {
+            try {
+                List<GitCommitInfo> commits = matchingCommits(
+                        repository.toString(),
+                        keyword);
+                if (commits.isEmpty()) continue;
+                Set<String> files = new HashSet<>();
+                for (GitCommitInfo commit : commits) {
+                    CommandResult fileResult = run(
+                            repository.toString(),
+                            "-c",
+                            "core.quotepath=false",
+                            "show",
+                            "--format=",
+                            "--name-only",
+                            commit.hash());
+                    if (fileResult.exitCode() != 0) continue;
+                    fileResult.output().lines()
+                            .map(String::trim)
+                            .filter(value -> !value.isEmpty())
+                            .forEach(files::add);
+                }
+                discovered.add(new GitDiscoveredRepository(
+                        inspect(repository.toString()),
+                        commits,
+                        files.stream().sorted().limit(200).toList()));
+            } catch (DomainException ignored) {
+                // A nested directory can look like a repository but be invalid.
+            }
+            if (discovered.size() >= 20) break;
+        }
+        return List.copyOf(discovered);
+    }
+
+    private List<GitCommitInfo> matchingCommits(
+            String rootPath,
+            String query) {
+        CommandResult result = runWithin(
+                rootPath,
+                COMMAND_TIMEOUT_SECONDS,
+                MAX_REVIEW_OUTPUT_BYTES,
+                "log",
+                "--max-count=200",
+                "--no-show-signature",
+                "--format=%H%x00%h%x00%P%x00%an%x00%ae%x00%aI%x00%s%x1e");
+        if (result.exitCode() != 0 || result.truncated()) return List.of();
+        String normalizedQuery = normalizeCommitText(query);
+        String identifier = query.split("\\s+", 2)[0];
+        return parseCommitLog(result.output()).stream()
+                .map(commit -> {
+                    String subject = normalizeCommitText(commit.subject());
+                    int overlap = longestCommonSubstringLength(
+                            subject,
+                            normalizedQuery);
+                    boolean identifierMatch = !identifier.isBlank()
+                            && commit.subject().contains(identifier);
+                    return new ScoredCommit(
+                            commit,
+                            identifierMatch ? 1_000 : overlap);
+                })
+                .filter(item -> item.score() >= 6)
+                .sorted((left, right) ->
+                        Integer.compare(right.score(), left.score()))
+                .limit(10)
+                .map(ScoredCommit::commit)
+                .toList();
+    }
+
+    private static String normalizeCommitText(String value) {
+        return value == null
+                ? ""
+                : value.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}，。；：！？、（）【】]+", "");
+    }
+
+    private static int longestCommonSubstringLength(
+            String left,
+            String right) {
+        if (left.isEmpty() || right.isEmpty()) return 0;
+        int[] previous = new int[right.length() + 1];
+        int best = 0;
+        for (int leftIndex = 1; leftIndex <= left.length(); leftIndex += 1) {
+            int[] current = new int[right.length() + 1];
+            for (int rightIndex = 1;
+                    rightIndex <= right.length();
+                    rightIndex += 1) {
+                if (left.charAt(leftIndex - 1)
+                        == right.charAt(rightIndex - 1)) {
+                    current[rightIndex] =
+                            previous[rightIndex - 1] + 1;
+                    best = Math.max(best, current[rightIndex]);
+                }
+            }
+            previous = current;
+        }
+        return best;
     }
 
     @Override
@@ -875,14 +1038,29 @@ public final class ProcessGitRepositoryGateway implements GitRepositoryGateway {
     }
 
     private static String repositoryRoot(String path) {
-        Path directory;
+        Path candidate;
         try {
-            directory = Path.of(path).toRealPath();
+            candidate = Path.of(path).toAbsolutePath().normalize();
         } catch (Exception exception) {
-            throw new DomainException("Git 仓库目录不存在或无法访问", exception);
+            throw new DomainException("Git 仓库路径不存在或无法访问", exception);
         }
+        while (candidate != null && !Files.exists(candidate)) {
+            candidate = candidate.getParent();
+        }
+        if (candidate == null) {
+            throw new DomainException("Git 仓库路径不存在或无法访问");
+        }
+        Path directory = candidate;
         if (!Files.isDirectory(directory)) {
-            throw new DomainException("Git 仓库路径必须是目录");
+            directory = directory.getParent();
+        }
+        if (directory == null) {
+            throw new DomainException("Git 仓库路径不存在或无法访问");
+        }
+        try {
+            directory = directory.toRealPath();
+        } catch (Exception exception) {
+            throw new DomainException("Git 仓库路径不存在或无法访问", exception);
         }
 
         CommandResult result = runWithin(
@@ -1459,6 +1637,9 @@ public final class ProcessGitRepositoryGateway implements GitRepositoryGateway {
             int exitCode,
             String output,
             boolean truncated) {
+    }
+
+    private record ScoredCommit(GitCommitInfo commit, int score) {
     }
 
     private record CollectedOutput(String value, boolean truncated) {

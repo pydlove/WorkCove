@@ -5,7 +5,9 @@ import com.pydlove.workcove.mail.application.command.MailAccountCommand;
 import com.pydlove.workcove.mail.application.command.MailRuleCommand;
 import com.pydlove.workcove.mail.application.query.MailAccountView;
 import com.pydlove.workcove.mail.domain.model.MailAccount;
+import com.pydlove.workcove.mail.domain.model.MailAttachmentContent;
 import com.pydlove.workcove.mail.domain.model.MailConnectionSettings;
+import com.pydlove.workcove.mail.domain.model.MailExportRequestResult;
 import com.pydlove.workcove.mail.domain.model.MailExportedMessage;
 import com.pydlove.workcove.mail.domain.model.MailFolder;
 import com.pydlove.workcove.mail.domain.model.MailFolderRole;
@@ -14,8 +16,12 @@ import com.pydlove.workcove.mail.domain.model.MailMessagePage;
 import com.pydlove.workcove.mail.domain.model.MailMessageSummary;
 import com.pydlove.workcove.mail.domain.model.MailOutgoingMessage;
 import com.pydlove.workcove.mail.domain.model.MailRecipient;
+import com.pydlove.workcove.mail.domain.model.MailRemoteOperation;
+import com.pydlove.workcove.mail.domain.model.MailRemoteOperationStatus;
+import com.pydlove.workcove.mail.domain.model.MailRemoteOperationType;
 import com.pydlove.workcove.mail.domain.model.MailRule;
 import com.pydlove.workcove.mail.domain.model.MailRuleMatchMode;
+import com.pydlove.workcove.mail.domain.model.MailSearchResult;
 import com.pydlove.workcove.mail.domain.model.MailSyncMessage;
 import com.pydlove.workcove.mail.domain.model.MailSyncResult;
 import com.pydlove.workcove.mail.domain.port.MailGateway;
@@ -25,6 +31,7 @@ import com.pydlove.workcove.mail.domain.repository.MailRuleRepository;
 import com.pydlove.workcove.shared.domain.DomainException;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +40,8 @@ import java.util.regex.Pattern;
 
 public class MailService {
 
+    private static final int MAX_REMOTE_OPERATION_ATTEMPTS = 10;
+    private static final int DEFAULT_REMOTE_OPERATION_BATCH_SIZE = 20;
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
     private static final Pattern WORKSPACE_PATTERN = Pattern.compile(
@@ -175,7 +184,8 @@ public class MailService {
         String workspaceId = workspaceId(rawWorkspaceId);
         String folder = folderPath(rawFolderPath);
         requireAccount(ownerId, workspaceId, accountId);
-        MailMessagePage cached = cacheRepository.findMessages(
+        // Listing is a local-cache query. Remote IMAP work belongs to sync.
+        return cacheRepository.findMessages(
                 ownerId,
                 workspaceId,
                 accountId,
@@ -183,40 +193,6 @@ public class MailService {
                 flagged,
                 limit,
                 offset);
-        if (cached.messages().stream()
-                .noneMatch((message) -> message.preview().isBlank())) {
-            return cached;
-        }
-        try {
-            MailConnection account = connection(
-                    ownerId,
-                    workspaceId,
-                    accountId);
-            MailMessagePage live = gateway.messages(
-                    account.settings(),
-                    folder,
-                    flagged,
-                    limit,
-                    offset);
-            List<MailMessageSummary> enriched = live.messages().stream()
-                    .map(MailService::withDisplayPreview)
-                    .toList();
-            for (MailMessageSummary message : enriched) {
-                cacheRepository.updateMessagePreview(
-                        ownerId,
-                        workspaceId,
-                        accountId,
-                        message,
-                        clock.instant());
-            }
-            return new MailMessagePage(
-                    enriched,
-                    live.total(),
-                    live.offset(),
-                    live.limit());
-        } catch (Exception ignored) {
-            return cached;
-        }
     }
 
     public MailMessagePage checkInbox(
@@ -228,16 +204,45 @@ public class MailService {
             throw new DomainException("邮件检查数量必须在 1 到 50 之间");
         }
         String workspaceId = workspaceId(rawWorkspaceId);
-        MailConnection account = connection(
+        requireAccount(ownerId, workspaceId, accountId);
+        cacheRepository.scheduleFolderSyncOperation(
                 ownerId,
                 workspaceId,
-                accountId);
-        return gateway.messages(
-                account.settings(),
+                accountId,
+                "INBOX",
+                false,
+                clock.instant());
+        return cacheRepository.findMessages(
+                ownerId,
+                workspaceId,
+                accountId,
                 "INBOX",
                 false,
                 limit,
                 0);
+    }
+
+    public List<MailSearchResult> searchMessages(
+            long ownerId,
+            String rawWorkspaceId,
+            String rawQuery,
+            int limit) {
+        String query = required(
+                rawQuery,
+                "请输入邮件搜索关键词",
+                200);
+        if (containsControlCharacter(query)) {
+            throw new DomainException("邮件搜索关键词包含无效字符");
+        }
+        if (limit < 1 || limit > 50) {
+            throw new DomainException("邮件搜索结果数量必须在 1 到 50 之间");
+        }
+        String workspaceId = workspaceId(rawWorkspaceId);
+        return cacheRepository.searchMessages(
+                ownerId,
+                workspaceId,
+                query,
+                limit);
     }
 
     public List<MailFolder> folders(
@@ -266,11 +271,43 @@ public class MailService {
             String rawFolderPath,
             boolean flagged) {
         String workspaceId = workspaceId(rawWorkspaceId);
-        MailConnection account = connection(
+        String requestedFolder = folderPath(rawFolderPath);
+        requireAccount(ownerId, workspaceId, accountId);
+        List<MailFolder> folders = cacheRepository.findFolders(
                 ownerId,
                 workspaceId,
                 accountId);
-        String requestedFolder = folderPath(rawFolderPath);
+        if (!flagged
+                && !"INBOX".equalsIgnoreCase(requestedFolder)
+                && folders.stream().noneMatch(
+                (folder) -> folder.path().equals(requestedFolder))) {
+            throw new DomainException("邮件目录不存在，请刷新目录");
+        }
+        Instant queuedAt = clock.instant();
+        long operationId =
+                cacheRepository.scheduleFolderSyncOperation(
+                        ownerId,
+                        workspaceId,
+                        accountId,
+                        requestedFolder,
+                        flagged,
+                        queuedAt);
+        return new MailSyncResult(
+                folders.size(),
+                0,
+                queuedAt,
+                operationId,
+                true);
+    }
+
+    private MailSyncResult syncRemoteOperation(
+            MailRemoteOperation operation,
+            MailConnection account) {
+        long ownerId = operation.ownerId();
+        String workspaceId = operation.workspaceId();
+        long accountId = operation.accountId();
+        String requestedFolder = operation.folderPath();
+        boolean flagged = operation.flagValue();
         Instant syncedAt = clock.instant();
         List<MailFolder> folders = gateway.folders(account.settings());
         List<MailFolder> physicalFolders = folders.stream()
@@ -292,26 +329,6 @@ public class MailService {
             folderPaths = List.of(requestedFolder);
         }
 
-        if (folderPaths.stream().anyMatch(
-                (path) -> "INBOX".equalsIgnoreCase(path))) {
-            applyInboxRules(
-                    ownerId,
-                    workspaceId,
-                    accountId,
-                    account,
-                    200);
-            folders = gateway.folders(account.settings());
-            physicalFolders = folders.stream()
-                    .filter((folder) -> folder.role()
-                            != MailFolderRole.FLAGGED)
-                    .toList();
-            if (flagged) {
-                folderPaths = physicalFolders.stream()
-                        .map(MailFolder::path)
-                        .toList();
-            }
-        }
-
         cacheRepository.replaceFolders(
                 ownerId,
                 workspaceId,
@@ -331,11 +348,20 @@ public class MailService {
                     messages,
                     syncedAt);
             messageCount += messages.size();
+            if ("INBOX".equalsIgnoreCase(path)) {
+                applyInboxRules(
+                        ownerId,
+                        workspaceId,
+                        accountId,
+                        syncedAt);
+            }
         }
         return new MailSyncResult(
                 folders.size(),
                 messageCount,
-                syncedAt);
+                syncedAt,
+                operation.id(),
+                false);
     }
 
     public MailFolder createFolder(
@@ -349,11 +375,23 @@ public class MailService {
                 || name.contains("\\")) {
             throw new DomainException("文件夹名称包含无效字符");
         }
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        requireAccount(ownerId, workspaceId, accountId);
+        boolean exists = cacheRepository.findFolders(
+                        ownerId,
+                        workspaceId,
+                        accountId).stream()
+                .anyMatch((folder) -> folder.path().equals(name)
+                        || folder.name().equalsIgnoreCase(name));
+        if (exists) {
+            throw new DomainException("同名邮件文件夹已经存在");
+        }
+        return cacheRepository.createFolderAndScheduleRemoteOperation(
                 ownerId,
-                rawWorkspaceId,
-                accountId);
-        return gateway.createFolder(account.settings(), name);
+                workspaceId,
+                accountId,
+                name,
+                clock.instant());
     }
 
     public List<MailRule> rules(
@@ -377,10 +415,7 @@ public class MailService {
             throw new DomainException("请输入邮件规则");
         }
         String workspaceId = workspaceId(rawWorkspaceId);
-        MailConnection account = connection(
-                ownerId,
-                workspaceId,
-                accountId);
+        requireAccount(ownerId, workspaceId, accountId);
         String name = required(
                 command.name(),
                 "请输入规则名称",
@@ -405,10 +440,13 @@ public class MailService {
         if ("__FLAGGED__".equals(targetFolder)) {
             throw new DomainException("不能将规则目标设置为星标目录");
         }
-        boolean targetExists = gateway.folders(account.settings()).stream()
+        boolean targetExists = cacheRepository.findFolders(
+                        ownerId,
+                        workspaceId,
+                        accountId).stream()
                 .anyMatch((folder) -> folder.path().equals(targetFolder));
         if (!targetExists) {
-            throw new DomainException("目标邮件文件夹不存在，请刷新目录后重试");
+            throw new DomainException("目标邮件文件夹不存在");
         }
         MailRule existing = command.id() == null
                 ? null
@@ -480,29 +518,52 @@ public class MailService {
                 accountId,
                 valueFolderPath,
                 value)
-                .orElse(null);
-        if (cached != null && detailCached(cached)) return cached;
-        try {
-            MailConnection account = connection(
-                    ownerId,
-                    workspaceId,
-                    accountId);
-            MailMessageDetail detail = gateway.message(
-                    account.settings(),
-                    valueFolderPath,
-                    value);
-            cacheRepository.updateMessageDetail(
-                    ownerId,
-                    workspaceId,
-                    accountId,
-                    valueFolderPath,
-                    detail,
-                    clock.instant());
-            return detail;
-        } catch (RuntimeException exception) {
-            if (cached != null) return cached;
-            throw exception;
+                .orElseThrow(() -> new DomainException(
+                        "邮件不存在或尚未同步"));
+        if (detailCached(cached)) return cached;
+        cacheRepository.scheduleFetchDetailOperation(
+                ownerId,
+                workspaceId,
+                accountId,
+                valueFolderPath,
+                value,
+                cached.messageId(),
+                clock.instant());
+        return cached;
+    }
+
+    public MailAttachmentContent attachment(
+            long ownerId,
+            String rawWorkspaceId,
+            long accountId,
+            String rawFolderPath,
+            String uid,
+            int attachmentIndex) {
+        String value = uid(uid);
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String folderPath = folderPath(rawFolderPath);
+        MailConnection connection = connection(
+                ownerId,
+                workspaceId,
+                accountId);
+        MailMessageDetail message = cacheRepository.findMessage(
+                ownerId,
+                workspaceId,
+                accountId,
+                folderPath,
+                value)
+                .orElseThrow(() -> new DomainException(
+                        "邮件不存在或尚未同步"));
+        if (attachmentIndex < 0
+                || attachmentIndex >= message.attachments().size()) {
+            throw new DomainException("附件不存在或已被删除");
         }
+        return gateway.attachment(
+                connection.settings(),
+                folderPath,
+                value,
+                message.messageId(),
+                attachmentIndex);
     }
 
     public void reply(
@@ -514,19 +575,26 @@ public class MailService {
             String rawBody) {
         String value = uid(uid);
         String body = required(rawBody, "请输入回复内容", 10_000);
-        MailConnection account = connection(
-                ownerId,
-                rawWorkspaceId,
-                accountId);
+        String workspaceId = workspaceId(rawWorkspaceId);
         String folderPath = folderPath(rawFolderPath);
-        MailMessageDetail source = gateway.message(
-                account.settings(),
+        requireAccount(ownerId, workspaceId, accountId);
+        MailMessageDetail source = cacheRepository.findMessage(
+                ownerId,
+                workspaceId,
+                accountId,
                 folderPath,
-                value);
-        if (source.fromAddress().isBlank()) {
-            throw new DomainException("原邮件缺少可回复的发件人地址");
-        }
-        gateway.reply(account.settings(), source, body);
+                value)
+                .orElseThrow(() -> new DomainException(
+                        "邮件不存在或尚未同步"));
+        cacheRepository.scheduleReplyOperation(
+                ownerId,
+                workspaceId,
+                accountId,
+                folderPath,
+                value,
+                source.messageId(),
+                body,
+                clock.instant());
     }
 
     public void setStarred(
@@ -537,22 +605,17 @@ public class MailService {
             String uid,
             boolean starred) {
         String value = uid(uid);
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String folderPath = folderPath(rawFolderPath);
+        requireAccount(ownerId, workspaceId, accountId);
+        cacheRepository.setStarredAndScheduleRemoteOperation(
                 ownerId,
-                rawWorkspaceId,
-                accountId);
-        gateway.setStarred(
-                account.settings(),
-                folderPath(rawFolderPath),
-                value,
-                starred);
-        cacheRepository.setStarred(
-                ownerId,
-                workspaceId(rawWorkspaceId),
+                workspaceId,
                 accountId,
-                folderPath(rawFolderPath),
+                folderPath,
                 value,
-                starred);
+                starred,
+                clock.instant());
     }
 
     public void send(
@@ -595,12 +658,12 @@ public class MailService {
                 || inReplyTo.contains("\r")) {
             throw new DomainException("回复邮件头无效");
         }
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        requireAccount(ownerId, workspaceId, accountId);
+        cacheRepository.scheduleSendOperation(
                 ownerId,
-                rawWorkspaceId,
-                accountId);
-        gateway.send(
-                account.settings(),
+                workspaceId,
+                accountId,
                 new MailOutgoingMessage(
                         to,
                         cc,
@@ -608,7 +671,8 @@ public class MailService {
                         plain,
                         html,
                         inReplyTo,
-                        message.readReceipt()));
+                        message.readReceipt()),
+                clock.instant());
     }
 
     public void setSeen(
@@ -619,22 +683,17 @@ public class MailService {
             String uid,
             boolean seen) {
         String value = uid(uid);
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String folderPath = folderPath(rawFolderPath);
+        requireAccount(ownerId, workspaceId, accountId);
+        cacheRepository.setSeenAndScheduleRemoteOperation(
                 ownerId,
-                rawWorkspaceId,
-                accountId);
-        gateway.setSeen(
-                account.settings(),
-                folderPath(rawFolderPath),
-                value,
-                seen);
-        cacheRepository.setSeen(
-                ownerId,
-                workspaceId(rawWorkspaceId),
+                workspaceId,
                 accountId,
-                folderPath(rawFolderPath),
+                folderPath,
                 value,
-                seen);
+                seen,
+                clock.instant());
     }
 
     public void markAllSeen(
@@ -642,18 +701,15 @@ public class MailService {
             String rawWorkspaceId,
             long accountId,
             String rawFolderPath) {
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String folderPath = folderPath(rawFolderPath);
+        requireAccount(ownerId, workspaceId, accountId);
+        cacheRepository.markAllSeenAndScheduleRemoteOperation(
                 ownerId,
-                rawWorkspaceId,
-                accountId);
-        gateway.markAllSeen(
-                account.settings(),
-                folderPath(rawFolderPath));
-        cacheRepository.markAllSeen(
-                ownerId,
-                workspaceId(rawWorkspaceId),
+                workspaceId,
                 accountId,
-                folderPath(rawFolderPath));
+                folderPath,
+                clock.instant());
     }
 
     public void move(
@@ -662,44 +718,354 @@ public class MailService {
             long accountId,
             String rawFolderPath,
             String uid,
+            String messageId,
             String rawTargetFolderPath) {
         String value = uid(uid);
         String targetFolder = folderPath(rawTargetFolderPath);
         if ("__FLAGGED__".equals(targetFolder)) {
             throw new DomainException("不能移动到星标虚拟目录");
         }
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String sourceFolderPath = folderPath(rawFolderPath);
+        String valueMessageId = messageId(messageId);
+        requireAccount(ownerId, workspaceId, accountId);
+        List<MailFolder> folders = cacheRepository.findFolders(
                 ownerId,
-                rawWorkspaceId,
+                workspaceId,
                 accountId);
-        gateway.move(
-                account.settings(),
-                folderPath(rawFolderPath),
-                value,
-                targetFolder);
-        cacheRepository.deleteMessage(
+        MailFolder target = folders.stream()
+                .filter((folder) -> folder.path().equals(targetFolder))
+                .findFirst()
+                .orElseThrow(() -> new DomainException(
+                        "目标邮件文件夹不存在"));
+        if (target.role() == MailFolderRole.FLAGGED) {
+            throw new DomainException("不能移动到星标虚拟目录");
+        }
+        if (target.path().equals(sourceFolderPath)) {
+            throw new DomainException("邮件已经在目标目录中");
+        }
+        cacheRepository.moveMessageAndScheduleRemoteOperation(
                 ownerId,
-                workspaceId(rawWorkspaceId),
+                workspaceId,
                 accountId,
-                folderPath(rawFolderPath),
-                value);
+                sourceFolderPath,
+                value,
+                valueMessageId,
+                target.path(),
+                clock.instant());
     }
 
-    public MailExportedMessage export(
+    public void deleteMessage(
+            long ownerId,
+            String rawWorkspaceId,
+            long accountId,
+            String rawFolderPath,
+            String uid,
+            String messageId) {
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String sourceFolderPath = folderPath(rawFolderPath);
+        String value = uid(uid);
+        String valueMessageId = messageId(messageId);
+        requireAccount(ownerId, workspaceId, accountId);
+        MailFolder trash = cacheRepository.findFolders(
+                        ownerId,
+                        workspaceId,
+                        accountId).stream()
+                .filter((folder) -> folder.role() == MailFolderRole.TRASH)
+                .findFirst()
+                .orElseThrow(() -> new DomainException(
+                        "当前邮箱没有可用的“已删除”目录"));
+        if (trash.path().equals(sourceFolderPath)) {
+            throw new DomainException("邮件已经在已删除目录中");
+        }
+        move(
+                ownerId,
+                workspaceId,
+                accountId,
+                sourceFolderPath,
+                value,
+                valueMessageId,
+                trash.path());
+    }
+
+    public int processRemoteOperations() {
+        return processRemoteOperations(DEFAULT_REMOTE_OPERATION_BATCH_SIZE);
+    }
+
+    public int processRemoteOperations(int limit) {
+        int batchSize = Math.min(100, Math.max(1, limit));
+        Instant startedAt = clock.instant();
+        List<MailRemoteOperation> due =
+                cacheRepository.findDueRemoteOperations(
+                        startedAt,
+                        batchSize);
+        int completed = 0;
+        for (MailRemoteOperation operation : due) {
+            if (!cacheRepository.claimRemoteOperation(
+                    operation.id(),
+                    clock.instant())) {
+                continue;
+            }
+            try {
+                MailConnection account = connection(
+                        operation.ownerId(),
+                        operation.workspaceId(),
+                        operation.accountId());
+                executeRemoteOperation(operation, account);
+                cacheRepository.markRemoteOperationSucceeded(
+                        operation.id(),
+                        clock.instant());
+                completed += 1;
+                refreshCacheAfterRemoteOperation(operation, account);
+            } catch (RuntimeException exception) {
+                int attempts = operation.attempts() + 1;
+                boolean terminal =
+                        attempts >= MAX_REMOTE_OPERATION_ATTEMPTS;
+                Duration retryDelay = Duration.ofSeconds(
+                        Math.min(
+                                3600,
+                                5L << Math.min(attempts - 1, 10)));
+                Instant now = clock.instant();
+                cacheRepository.markRemoteOperationFailed(
+                        operation.id(),
+                        remoteError(exception),
+                        now.plus(retryDelay),
+                        terminal,
+                        now);
+            }
+        }
+        return completed;
+    }
+
+    private void refreshCacheAfterRemoteOperation(
+            MailRemoteOperation operation,
+            MailConnection account) {
+        String folderPath = switch (operation.type()) {
+            case MOVE, CREATE_FOLDER -> operation.targetFolderPath().isBlank()
+                    ? operation.folderPath()
+                    : operation.targetFolderPath();
+            case SEND, REPLY -> "SENT";
+            default -> "";
+        };
+        if (folderPath.isBlank()) return;
+        try {
+            List<MailFolder> folders = gateway.folders(account.settings());
+            Instant now = clock.instant();
+            cacheRepository.replaceFolders(
+                    operation.ownerId(),
+                    operation.workspaceId(),
+                    operation.accountId(),
+                    folders,
+                    now);
+            String resolvedPath = "SENT".equals(folderPath)
+                    ? folders.stream()
+                            .filter((folder) ->
+                                    folder.role() == MailFolderRole.SENT)
+                            .map(MailFolder::path)
+                            .findFirst()
+                            .orElse("")
+                    : folderPath;
+            if (resolvedPath.isBlank()) return;
+            cacheRepository.replaceMessages(
+                    operation.ownerId(),
+                    operation.workspaceId(),
+                    operation.accountId(),
+                    resolvedPath,
+                    gateway.syncMessages(
+                            account.settings(),
+                            resolvedPath),
+                    now);
+        } catch (RuntimeException ignored) {
+            // The queued operation already succeeded; cache refresh is best effort.
+        }
+    }
+
+    private void executeRemoteOperation(
+            MailRemoteOperation operation,
+            MailConnection account) {
+        switch (operation.type()) {
+            case MOVE -> gateway.move(
+                    account.settings(),
+                    operation.folderPath(),
+                    operation.uid(),
+                    operation.messageId(),
+                    operation.targetFolderPath());
+            case SET_SEEN -> gateway.setSeen(
+                    account.settings(),
+                    operation.folderPath(),
+                    operation.uid(),
+                    operation.flagValue());
+            case MARK_ALL_SEEN -> gateway.markAllSeen(
+                    account.settings(),
+                    operation.folderPath());
+            case SET_STARRED -> gateway.setStarred(
+                    account.settings(),
+                    operation.folderPath(),
+                    operation.uid(),
+                    operation.flagValue());
+            case CREATE_FOLDER -> gateway.createFolder(
+                    account.settings(),
+                    operation.folderPath());
+            case FETCH_DETAIL -> {
+                MailMessageDetail detail = gateway.message(
+                        account.settings(),
+                        operation.folderPath(),
+                        operation.uid(),
+                        operation.messageId());
+                if (!detailCached(detail)) {
+                    detail = new MailMessageDetail(
+                            detail.folderPath(),
+                            detail.uid(),
+                            detail.messageId(),
+                            detail.fromName(),
+                            detail.fromAddress(),
+                            detail.to(),
+                            detail.cc(),
+                            detail.subject(),
+                            detail.receivedAt(),
+                            "这封邮件没有正文内容",
+                            false,
+                            detail.starred(),
+                            detail.attachments());
+                }
+                cacheRepository.updateMessageDetail(
+                        operation.ownerId(),
+                        operation.workspaceId(),
+                        operation.accountId(),
+                        operation.folderPath(),
+                        detail,
+                        clock.instant());
+            }
+            case SYNC_FOLDER -> syncRemoteOperation(
+                    operation,
+                    account);
+            case EXPORT -> cacheRepository.storeExportResult(
+                    operation.id(),
+                    gateway.export(
+                            account.settings(),
+                            operation.folderPath(),
+                            operation.uid(),
+                            operation.messageId()),
+                    clock.instant());
+            case SEND -> {
+                if (operation.outgoingMessage() == null) {
+                    throw new DomainException("邮件发送队列数据不完整");
+                }
+                gateway.send(
+                        account.settings(),
+                        operation.outgoingMessage());
+            }
+            case REPLY -> {
+                MailMessageDetail source = gateway.message(
+                        account.settings(),
+                        operation.folderPath(),
+                        operation.uid(),
+                        operation.messageId());
+                if (source.fromAddress().isBlank()) {
+                    throw new DomainException(
+                            "原邮件缺少可回复的发件人地址");
+                }
+                gateway.reply(
+                        account.settings(),
+                        source,
+                        operation.replyBody());
+            }
+            default -> throw new DomainException(
+                    "不支持的邮件远端操作");
+        }
+    }
+
+    public MailExportRequestResult requestExport(
             long ownerId,
             String rawWorkspaceId,
             long accountId,
             String rawFolderPath,
             String uid) {
         String value = uid(uid);
-        MailConnection account = connection(
+        String workspaceId = workspaceId(rawWorkspaceId);
+        String folderPath = folderPath(rawFolderPath);
+        requireAccount(ownerId, workspaceId, accountId);
+        MailMessageDetail message = cacheRepository.findMessage(
                 ownerId,
-                rawWorkspaceId,
-                accountId);
-        return gateway.export(
-                account.settings(),
-                folderPath(rawFolderPath),
-                value);
+                workspaceId,
+                accountId,
+                folderPath,
+                value)
+                .orElseThrow(() -> new DomainException(
+                        "邮件不存在或尚未同步"));
+        long operationId = cacheRepository.scheduleExportOperation(
+                ownerId,
+                workspaceId,
+                accountId,
+                folderPath,
+                value,
+                message.messageId(),
+                clock.instant());
+        return new MailExportRequestResult(operationId);
+    }
+
+    public MailRemoteOperationStatus remoteOperationStatus(
+            long ownerId,
+            String rawWorkspaceId,
+            long accountId,
+            long operationId) {
+        String workspaceId = workspaceId(rawWorkspaceId);
+        requireAccount(ownerId, workspaceId, accountId);
+        return cacheRepository.findRemoteOperationStatus(
+                ownerId,
+                workspaceId,
+                accountId,
+                operationId)
+                .orElseThrow(() -> new DomainException(
+                        "邮件后台任务不存在"));
+    }
+
+    public List<MailRemoteOperationStatus> remoteOperations(
+            long ownerId,
+            String rawWorkspaceId,
+            long accountId,
+            int limit) {
+        String workspaceId = workspaceId(rawWorkspaceId);
+        requireAccount(ownerId, workspaceId, accountId);
+        return cacheRepository.findRemoteOperations(
+                ownerId,
+                workspaceId,
+                accountId,
+                Math.max(1, Math.min(100, limit)));
+    }
+
+    public void retryRemoteOperation(
+            long ownerId,
+            String rawWorkspaceId,
+            long accountId,
+            long operationId) {
+        String workspaceId = workspaceId(rawWorkspaceId);
+        requireAccount(ownerId, workspaceId, accountId);
+        boolean retried = cacheRepository.retryRemoteOperation(
+                ownerId,
+                workspaceId,
+                accountId,
+                operationId,
+                clock.instant());
+        if (!retried) {
+            throw new DomainException("只有失败的邮件后台任务可以重试");
+        }
+    }
+
+    public MailExportedMessage exportResult(
+            long ownerId,
+            String rawWorkspaceId,
+            long accountId,
+            long operationId) {
+        String workspaceId = workspaceId(rawWorkspaceId);
+        requireAccount(ownerId, workspaceId, accountId);
+        return cacheRepository.findExportResult(
+                ownerId,
+                workspaceId,
+                accountId,
+                operationId)
+                .orElseThrow(() -> new DomainException(
+                        "邮件仍在导出或导出失败"));
     }
 
     private MailConnection connection(
@@ -734,26 +1100,6 @@ public class MailService {
                 || !detail.attachments().isEmpty();
     }
 
-    private static MailMessageSummary withDisplayPreview(
-            MailMessageSummary message) {
-        if (!message.preview().isBlank()) return message;
-        String preview = message.attachmentCount() > 0
-                ? "包含 " + message.attachmentCount() + " 个附件"
-                : "无正文";
-        return new MailMessageSummary(
-                message.folderPath(),
-                message.uid(),
-                message.messageId(),
-                message.fromName(),
-                message.fromAddress(),
-                message.subject(),
-                message.receivedAt(),
-                preview,
-                message.unread(),
-                message.starred(),
-                message.attachmentCount());
-    }
-
     private MailAccount requireAccount(
             long ownerId,
             String workspaceId,
@@ -770,8 +1116,7 @@ public class MailService {
             long ownerId,
             String workspaceId,
             long accountId,
-            MailConnection account,
-            int limit) {
+            Instant now) {
         List<MailRule> rules = ruleRepository.findRules(
                         ownerId,
                         workspaceId,
@@ -781,11 +1126,13 @@ public class MailService {
         if (rules.isEmpty()) {
             return;
         }
-        MailMessagePage page = gateway.messages(
-                account.settings(),
+        MailMessagePage page = cacheRepository.findMessages(
+                ownerId,
+                workspaceId,
+                accountId,
                 "INBOX",
                 false,
-                limit,
+                200,
                 0);
         for (MailMessageSummary message : page.messages()) {
             if (!message.unread()) {
@@ -800,11 +1147,15 @@ public class MailService {
             if (matching == null) {
                 continue;
             }
-            gateway.move(
-                    account.settings(),
+            cacheRepository.moveMessageAndScheduleRemoteOperation(
+                    ownerId,
+                    workspaceId,
+                    accountId,
                     message.folderPath(),
                     message.uid(),
-                    matching.targetFolder());
+                    message.messageId(),
+                    matching.targetFolder(),
+                    now);
         }
     }
 
@@ -851,6 +1202,16 @@ public class MailService {
         String normalized = value == null ? "" : value.trim();
         if (!normalized.matches("[0-9]{1,20}")) {
             throw new DomainException("邮件编号无效");
+        }
+        return normalized;
+    }
+
+    private String messageId(String value) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.length() > 998
+                || normalized.contains("\n")
+                || normalized.contains("\r")) {
+            throw new DomainException("邮件标识无效");
         }
         return normalized;
     }
@@ -938,6 +1299,16 @@ public class MailService {
         return value.chars().anyMatch(character ->
                 Character.isISOControl(character)
                         && character != '\t');
+    }
+
+    private String remoteError(RuntimeException exception) {
+        String message = exception.getMessage();
+        if (message == null || message.isBlank()) {
+            message = exception.getClass().getSimpleName();
+        }
+        return message.length() > 2000
+                ? message.substring(0, 2000)
+                : message;
     }
 
     private record MailConnection(MailConnectionSettings settings) {

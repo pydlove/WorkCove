@@ -5,7 +5,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pydlove.workcove.development.domain.model.ZentaoBug;
 import com.pydlove.workcove.development.domain.model.ZentaoBuild;
+import com.pydlove.workcove.development.domain.model.ZentaoBuildBugManualVerification;
 import com.pydlove.workcove.development.domain.model.ZentaoConnection;
+import com.pydlove.workcove.development.domain.model.ZentaoStory;
 import com.pydlove.workcove.development.domain.repository.ZentaoRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -23,20 +25,22 @@ public class JdbcZentaoRepository implements ZentaoRepository {
 
     private static final RowMapper<ZentaoBug> BUG_MAPPER =
             JdbcZentaoRepository::mapBug;
-    private static final RowMapper<ZentaoBuild> BUILD_MAPPER =
-            JdbcZentaoRepository::mapBuild;
+    private static final RowMapper<ZentaoStory> STORY_MAPPER =
+            JdbcZentaoRepository::mapStory;
     private static final TypeReference<List<String>> STRING_LIST =
             new TypeReference<>() {
             };
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final RowMapper<ZentaoBuild> buildMapper;
 
     public JdbcZentaoRepository(
             JdbcTemplate jdbc,
             ObjectMapper objectMapper) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.buildMapper = this::mapBuild;
     }
 
     @Override
@@ -151,12 +155,20 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                         owner_id, workspace_id, remote_id, project_id,
                         project_name, product_id, product_name, title,
                         severity, priority, status, confirmed, steps, opened_by,
-                        opened_date, assigned_to, active, local_deleted,
-                        local_resolved, local_status, resolution,
-                        solution_text, reason_text, pushed_at,
+                        opened_date, assigned_to, resolved_by, active, local_deleted,
+                        local_resolved, local_status, verification_status,
+                        verification_verdict, verification_completed_at,
+                        resolution, solution_text, reason_text,
+                        solution_comment_at, verification_comment_at,
+                        resolution_at, pushed_at,
                         last_synced_at, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?
+                    )
                     """,
                     bug.ownerId(),
                     bug.workspaceId(),
@@ -174,14 +186,22 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                     bug.openedBy(),
                     bug.openedDate(),
                     bug.assignedTo(),
+                    bug.resolvedBy(),
                     bug.active(),
                     bug.localDeleted(),
-                    bug.localResolved(),
-                    bug.localStatus(),
+                    !"pending_fix".equals(bug.platformStatus())
+                            && !"fixing".equals(bug.platformStatus()),
+                    bug.platformStatus(),
+                    bug.verificationStatus(),
+                    bug.verificationVerdict(),
+                    timestamp(bug.verificationCompletedAt()),
                     bug.resolution(),
                     bug.solutionText(),
                     bug.reasonText(),
-                    timestamp(bug.pushedAt()),
+                    timestamp(bug.solutionCommentAt()),
+                    timestamp(bug.verificationCommentAt()),
+                    timestamp(bug.resolutionAt()),
+                    timestamp(bug.resolutionAt()),
                     timestamp(bug.lastSyncedAt()),
                     timestamp(bug.createdAt()),
                     timestamp(bug.updatedAt()));
@@ -201,13 +221,20 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                         opened_by = ?,
                         opened_date = ?,
                         assigned_to = ?,
+                        resolved_by = ?,
                         active = ?,
                         local_deleted = ?,
                         local_resolved = ?,
                         local_status = ?,
+                        verification_status = ?,
+                        verification_verdict = ?,
+                        verification_completed_at = ?,
                         resolution = ?,
                         solution_text = ?,
                         reason_text = ?,
+                        solution_comment_at = ?,
+                        verification_comment_at = ?,
+                        resolution_at = ?,
                         pushed_at = ?,
                         last_synced_at = ?,
                         updated_at = ?
@@ -225,14 +252,22 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                     bug.openedBy(),
                     bug.openedDate(),
                     bug.assignedTo(),
+                    bug.resolvedBy(),
                     bug.active(),
                     bug.localDeleted(),
-                    bug.localResolved(),
-                    bug.localStatus(),
+                    !"pending_fix".equals(bug.platformStatus())
+                            && !"fixing".equals(bug.platformStatus()),
+                    bug.platformStatus(),
+                    bug.verificationStatus(),
+                    bug.verificationVerdict(),
+                    timestamp(bug.verificationCompletedAt()),
                     bug.resolution(),
                     bug.solutionText(),
                     bug.reasonText(),
-                    timestamp(bug.pushedAt()),
+                    timestamp(bug.solutionCommentAt()),
+                    timestamp(bug.verificationCommentAt()),
+                    timestamp(bug.resolutionAt()),
+                    timestamp(bug.resolutionAt()),
                     timestamp(bug.lastSyncedAt()),
                     timestamp(bug.updatedAt()),
                     bug.id(),
@@ -289,35 +324,6 @@ public class JdbcZentaoRepository implements ZentaoRepository {
     }
 
     @Override
-    public void markBugResolvedLocally(
-            long ownerId,
-            String workspaceId,
-            long bugId,
-            String resolution,
-            String solution,
-            String reason) {
-        jdbc.update(
-                """
-                UPDATE zentao_bug
-                SET local_resolved = TRUE,
-                    local_status = 'resolved',
-                    resolution = ?,
-                    solution_text = ?,
-                    reason_text = ?,
-                    active = FALSE,
-                    updated_at = CURRENT_TIMESTAMP(3)
-                WHERE id = ? AND owner_id = ? AND workspace_id = ?
-                  AND local_deleted = FALSE
-                """,
-                resolution,
-                solution,
-                reason,
-                bugId,
-                ownerId,
-                workspaceId);
-    }
-
-    @Override
     public List<ZentaoBuild> findBuilds(
             long ownerId,
             String workspaceId) {
@@ -328,7 +334,7 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                 WHERE owner_id = ? AND workspace_id = ?
                 ORDER BY build_date DESC, updated_at DESC, id DESC
                 """,
-                BUILD_MAPPER,
+                buildMapper,
                 ownerId,
                 workspaceId);
     }
@@ -348,7 +354,7 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                   AND project_id = ?
                   AND remote_id = ?
                 """,
-                BUILD_MAPPER,
+                buildMapper,
                 ownerId,
                 workspaceId,
                 projectId,
@@ -364,9 +370,10 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                         owner_id, workspace_id, remote_id, project_id,
                         project_name, product_id, product_name, execution_id,
                         name, status, builder, build_date, description,
-                        scm_revision, last_synced_at, created_at, updated_at
+                        scm_revision, bug_ids, last_synced_at, created_at,
+                        updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     build.ownerId(),
                     build.workspaceId(),
@@ -382,6 +389,7 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                     build.buildDate(),
                     build.description(),
                     build.scmRevision(),
+                    bugIdsJson(build.bugIds()),
                     timestamp(build.lastSyncedAt()),
                     timestamp(build.createdAt()),
                     timestamp(build.updatedAt()));
@@ -399,6 +407,7 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                         build_date = ?,
                         description = ?,
                         scm_revision = ?,
+                        bug_ids = ?,
                         last_synced_at = ?,
                         updated_at = ?
                     WHERE id = ? AND owner_id = ? AND workspace_id = ?
@@ -413,6 +422,7 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                     build.buildDate(),
                     build.description(),
                     build.scmRevision(),
+                    bugIdsJson(build.bugIds()),
                     timestamp(build.lastSyncedAt()),
                     timestamp(build.updatedAt()),
                     build.id(),
@@ -428,10 +438,204 @@ public class JdbcZentaoRepository implements ZentaoRepository {
     }
 
     @Override
+    public List<ZentaoBuildBugManualVerification>
+            findBuildBugManualVerifications(
+                    long ownerId,
+                    String workspaceId,
+                    String remoteBuildId) {
+        return jdbc.query(
+                """
+                SELECT remote_build_id, remote_bug_id, passed_at
+                FROM zentao_build_bug_manual_verification
+                WHERE owner_id = ?
+                  AND workspace_id = ?
+                  AND remote_build_id = ?
+                ORDER BY passed_at DESC, id DESC
+                """,
+                (result, rowNumber) ->
+                        new ZentaoBuildBugManualVerification(
+                                result.getString("remote_build_id"),
+                                result.getString("remote_bug_id"),
+                                instant(result, "passed_at")),
+                ownerId,
+                workspaceId,
+                remoteBuildId);
+    }
+
+    @Override
+    public ZentaoBuildBugManualVerification
+            saveBuildBugManualVerification(
+                    long ownerId,
+                    String workspaceId,
+                    ZentaoBuildBugManualVerification verification) {
+        jdbc.update(
+                """
+                INSERT INTO zentao_build_bug_manual_verification (
+                    owner_id, workspace_id, remote_build_id,
+                    remote_bug_id, passed_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    passed_at = VALUES(passed_at),
+                    updated_at = VALUES(updated_at)
+                """,
+                ownerId,
+                workspaceId,
+                verification.remoteBuildId(),
+                verification.remoteBugId(),
+                timestamp(verification.passedAt()),
+                timestamp(verification.passedAt()),
+                timestamp(verification.passedAt()));
+        return findBuildBugManualVerifications(
+                ownerId,
+                workspaceId,
+                verification.remoteBuildId())
+                .stream()
+                .filter(item -> item.remoteBugId()
+                        .equals(verification.remoteBugId()))
+                .findFirst()
+                .orElse(verification);
+    }
+
+    @Override
     public void deleteBuilds(long ownerId, String workspaceId) {
         jdbc.update(
                 """
                 DELETE FROM zentao_build
+                WHERE owner_id = ? AND workspace_id = ?
+                """,
+                ownerId,
+                workspaceId);
+    }
+
+    @Override
+    public List<ZentaoStory> findStories(
+            long ownerId,
+            String workspaceId) {
+        return jdbc.query(
+                """
+                SELECT *
+                FROM zentao_story
+                WHERE owner_id = ? AND workspace_id = ?
+                ORDER BY changed_date DESC, updated_at DESC, id DESC
+                """,
+                STORY_MAPPER,
+                ownerId,
+                workspaceId);
+    }
+
+    @Override
+    public Optional<ZentaoStory> findStoryByRemote(
+            long ownerId,
+            String workspaceId,
+            String projectId,
+            String remoteId) {
+        return jdbc.query(
+                """
+                SELECT *
+                FROM zentao_story
+                WHERE owner_id = ?
+                  AND workspace_id = ?
+                  AND project_id = ?
+                  AND remote_id = ?
+                """,
+                STORY_MAPPER,
+                ownerId,
+                workspaceId,
+                projectId,
+                remoteId).stream().findFirst();
+    }
+
+    @Override
+    public ZentaoStory saveStory(ZentaoStory story) {
+        if (story.id() == null) {
+            jdbc.update(
+                    """
+                    INSERT INTO zentao_story (
+                        owner_id, workspace_id, remote_id, project_id,
+                        project_name, product_id, product_name, title,
+                        status, stage, priority, category, type, estimate,
+                        opened_by, opened_date, assigned_to, changed_date,
+                        last_synced_at, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    story.ownerId(),
+                    story.workspaceId(),
+                    story.remoteId(),
+                    story.projectId(),
+                    story.projectName(),
+                    story.productId(),
+                    story.productName(),
+                    story.title(),
+                    story.status(),
+                    story.stage(),
+                    story.priority(),
+                    story.category(),
+                    story.type(),
+                    story.estimate(),
+                    story.openedBy(),
+                    story.openedDate(),
+                    story.assignedTo(),
+                    story.changedDate(),
+                    timestamp(story.lastSyncedAt()),
+                    timestamp(story.createdAt()),
+                    timestamp(story.updatedAt()));
+        } else {
+            jdbc.update(
+                    """
+                    UPDATE zentao_story
+                    SET project_name = ?,
+                        product_id = ?,
+                        product_name = ?,
+                        title = ?,
+                        status = ?,
+                        stage = ?,
+                        priority = ?,
+                        category = ?,
+                        type = ?,
+                        estimate = ?,
+                        opened_by = ?,
+                        opened_date = ?,
+                        assigned_to = ?,
+                        changed_date = ?,
+                        last_synced_at = ?,
+                        updated_at = ?
+                    WHERE id = ? AND owner_id = ? AND workspace_id = ?
+                    """,
+                    story.projectName(),
+                    story.productId(),
+                    story.productName(),
+                    story.title(),
+                    story.status(),
+                    story.stage(),
+                    story.priority(),
+                    story.category(),
+                    story.type(),
+                    story.estimate(),
+                    story.openedBy(),
+                    story.openedDate(),
+                    story.assignedTo(),
+                    story.changedDate(),
+                    timestamp(story.lastSyncedAt()),
+                    timestamp(story.updatedAt()),
+                    story.id(),
+                    story.ownerId(),
+                    story.workspaceId());
+        }
+        if (story.id() != null) return story;
+        return findStoryByRemote(
+                story.ownerId(),
+                story.workspaceId(),
+                story.projectId(),
+                story.remoteId()).orElseThrow();
+    }
+
+    @Override
+    public void deleteStories(long ownerId, String workspaceId) {
+        jdbc.update(
+                """
+                DELETE FROM zentao_story
                 WHERE owner_id = ? AND workspace_id = ?
                 """,
                 ownerId,
@@ -475,20 +679,25 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                 result.getString("opened_by"),
                 result.getString("opened_date"),
                 result.getString("assigned_to"),
+                result.getString("resolved_by"),
                 result.getBoolean("active"),
                 result.getBoolean("local_deleted"),
-                result.getBoolean("local_resolved"),
                 result.getString("local_status"),
+                result.getString("verification_status"),
+                result.getString("verification_verdict"),
+                instant(result, "verification_completed_at"),
                 result.getString("resolution"),
                 result.getString("solution_text"),
                 result.getString("reason_text"),
-                instant(result, "pushed_at"),
+                instant(result, "solution_comment_at"),
+                instant(result, "verification_comment_at"),
+                instant(result, "resolution_at"),
                 instant(result, "last_synced_at"),
                 instant(result, "created_at"),
                 instant(result, "updated_at"));
     }
 
-    private static ZentaoBuild mapBuild(
+    private ZentaoBuild mapBuild(
             ResultSet result,
             int rowNumber) throws SQLException {
         return new ZentaoBuild(
@@ -507,6 +716,35 @@ public class JdbcZentaoRepository implements ZentaoRepository {
                 result.getString("build_date"),
                 result.getString("description"),
                 result.getString("scm_revision"),
+                bugIds(result.getString("bug_ids")),
+                instant(result, "last_synced_at"),
+                instant(result, "created_at"),
+                instant(result, "updated_at"));
+    }
+
+    private static ZentaoStory mapStory(
+            ResultSet result,
+            int rowNumber) throws SQLException {
+        return new ZentaoStory(
+                result.getLong("id"),
+                result.getLong("owner_id"),
+                result.getString("workspace_id"),
+                result.getString("remote_id"),
+                result.getString("project_id"),
+                result.getString("project_name"),
+                result.getString("product_id"),
+                result.getString("product_name"),
+                result.getString("title"),
+                result.getString("status"),
+                result.getString("stage"),
+                result.getString("priority"),
+                result.getString("category"),
+                result.getString("type"),
+                result.getString("estimate"),
+                result.getString("opened_by"),
+                result.getString("opened_date"),
+                result.getString("assigned_to"),
+                result.getString("changed_date"),
                 instant(result, "last_synced_at"),
                 instant(result, "created_at"),
                 instant(result, "updated_at"));
@@ -531,6 +769,29 @@ public class JdbcZentaoRepository implements ZentaoRepository {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException(
                     "禅道项目配置无法保存",
+                    exception);
+        }
+    }
+
+    private List<String> bugIds(String value) {
+        if (value == null || value.isBlank()) return List.of();
+        try {
+            return List.copyOf(
+                    objectMapper.readValue(value, STRING_LIST));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(
+                    "禅道构建关联 Bug 无法解析",
+                    exception);
+        }
+    }
+
+    private String bugIdsJson(List<String> bugIds) {
+        try {
+            return objectMapper.writeValueAsString(
+                    bugIds == null ? List.of() : bugIds);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(
+                    "禅道构建关联 Bug 无法保存",
                     exception);
         }
     }

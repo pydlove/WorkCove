@@ -7,6 +7,7 @@ import {
   listManagedServers,
   moveManagedServer,
   openManagedServer,
+  probeManagedServerInventory,
   updateManagedServer,
 } from '@/api/managedServers'
 import type {
@@ -92,6 +93,19 @@ export const useManagedServerStore = defineStore('managedServers', {
       )
       if (workspaces.activeWorkspaceId !== sourceWorkspaceId) return
       this.servers = this.servers.filter((server) => server.id !== id)
+    },
+    async probeInventory(id: number) {
+      const workspaces = useWorkspaceStore()
+      const workspaceId = workspaces.activeWorkspaceId
+      const updated = await probeManagedServerInventory(
+        id,
+        workspaceId,
+      )
+      if (workspaces.activeWorkspaceId !== workspaceId) return updated
+      this.servers = this.servers.map((server) =>
+        server.id === updated.id ? updated : server,
+      )
+      return updated
     },
     open(id: number, tool: ServerTool) {
       const workspaces = useWorkspaceStore()

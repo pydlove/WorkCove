@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import http from 'node:http'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -62,6 +63,10 @@ test('exposes the WorkCove browser tools over MCP stdio', async () => {
     const initialized = await waitForMessage(1)
     assert.equal(initialized.result.serverInfo.name, 'workcove-browser')
     assert.match(initialized.result.instructions, /logged-in web session/)
+    assert.match(
+      initialized.result.instructions,
+      /isolated background browser/,
+    )
 
     child.stdin.write(
       `${JSON.stringify({
@@ -89,5 +94,86 @@ test('exposes the WorkCove browser tools over MCP stdio', async () => {
     ])
   } finally {
     child.kill()
+  }
+})
+
+test('calls GET browser control endpoints without a request body', async () => {
+  const requests = []
+  const server = http.createServer((request, response) => {
+    let body = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk) => {
+      body += chunk
+    })
+    request.on('end', () => {
+      requests.push({ method: request.method, body })
+      response.writeHead(200, {
+        'Content-Type': 'application/json',
+      })
+      response.end(
+        JSON.stringify({
+          url: 'https://example.test',
+          title: 'Snapshot',
+          elements: [],
+        }),
+      )
+    })
+  })
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+
+  const child = spawn(
+    process.execPath,
+    [path.join(desktopDirectory, 'browser-mcp.js')],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        WORKCOVE_BROWSER_CONTROL_URL: `http://127.0.0.1:${address.port}`,
+        WORKCOVE_BROWSER_CONTROL_TOKEN: 'test-token',
+      },
+    },
+  )
+  let output = ''
+  const messages = []
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    output += chunk
+    let newline = output.indexOf('\n')
+    while (newline >= 0) {
+      const line = output.slice(0, newline).trim()
+      output = output.slice(newline + 1)
+      newline = output.indexOf('\n')
+      if (line) messages.push(JSON.parse(line))
+    }
+  })
+
+  try {
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'browser_snapshot',
+          arguments: {},
+        },
+      })}\n`,
+    )
+    const startedAt = Date.now()
+    while (Date.now() - startedAt < 5000 && messages.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].result.isError, undefined)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].method, 'GET')
+    assert.equal(requests[0].body, '')
+  } finally {
+    child.kill()
+    await new Promise((resolve) => server.close(resolve))
   }
 })

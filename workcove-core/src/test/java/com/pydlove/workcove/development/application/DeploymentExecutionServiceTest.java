@@ -4,6 +4,7 @@ import com.pydlove.workcove.development.application.command.DeploymentExecutionC
 import com.pydlove.workcove.development.domain.model.DeploymentExecutionStatus;
 import com.pydlove.workcove.development.domain.model.ManagedServer;
 import com.pydlove.workcove.development.domain.port.CredentialCipher;
+import com.pydlove.workcove.development.domain.port.LocalDeploymentGateway;
 import com.pydlove.workcove.development.domain.port.RemoteDeploymentGateway;
 import com.pydlove.workcove.development.domain.port.SshTerminalGateway;
 import com.pydlove.workcove.development.domain.repository.ManagedServerRepository;
@@ -16,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -36,11 +38,14 @@ class DeploymentExecutionServiceTest {
             new InMemoryServerRepository();
     private final FakeDeploymentGateway gateway =
             new FakeDeploymentGateway();
+    private final FakeLocalDeploymentGateway localGateway =
+            new FakeLocalDeploymentGateway();
     private final DeploymentExecutionService service =
             new DeploymentExecutionService(
                     repository,
                     new PassThroughCipher(),
                     gateway,
+                    localGateway,
                     Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
@@ -81,6 +86,29 @@ class DeploymentExecutionServiceTest {
         assertEquals(null, result.exitCode());
     }
 
+    @Test
+    void executesMarkedScriptLocallyWithServerConnection() {
+        var result = service.execute(
+                OWNER_ID,
+                new DeploymentExecutionCommand(
+                        "default",
+                        1L,
+                        "",
+                        "deploy_aisg_frontend.sh",
+                        "#!/usr/bin/env bash\n"
+                                + "# WORKCOVE_LOCAL_DEPLOY=1\n"
+                                + "npm run build\n"));
+
+        assertEquals(DeploymentExecutionStatus.SUCCESS, result.status());
+        assertEquals("local build deploy\n", result.output());
+        assertEquals("10.0.0.1", localGateway.host);
+        assertEquals(22, localGateway.port);
+        assertEquals("alice", localGateway.username);
+        assertEquals("password", localGateway.password);
+        assertEquals(false, gateway.called);
+        assertEquals(false, repository.saved);
+    }
+
     private static DeploymentExecutionCommand command(String workspaceId) {
         return new DeploymentExecutionCommand(
                 workspaceId,
@@ -109,6 +137,7 @@ class DeploymentExecutionServiceTest {
 
         private boolean timeout;
         private SshTerminalGateway.HostKey expectedHostKey;
+        private boolean called;
 
         @Override
         public Result execute(
@@ -117,13 +146,40 @@ class DeploymentExecutionServiceTest {
                 String remoteDirectory,
                 String scriptFilename,
                 String scriptContent,
-                Duration timeout) {
+                Duration timeout,
+                Consumer<String> outputConsumer) {
+            called = true;
             this.expectedHostKey = expectedHostKey;
             return new Result(
                     this.timeout,
                     this.timeout ? null : 0,
                     "deploy server-a\n",
                     OBSERVED_HOST_KEY);
+        }
+    }
+
+    private static final class FakeLocalDeploymentGateway
+            implements LocalDeploymentGateway {
+
+        private String host;
+        private int port;
+        private String username;
+        private String password;
+
+        @Override
+        public Result execute(
+                SshTerminalGateway.Connection connection,
+                String remoteDirectory,
+                String scriptFilename,
+                String scriptContent,
+                Duration timeout,
+                Consumer<String> outputConsumer) {
+            host = connection.host();
+            port = connection.port();
+            username = connection.username();
+            password = connection.password();
+            outputConsumer.accept("local build deploy\n");
+            return new Result(false, 0, "local build deploy\n");
         }
     }
 

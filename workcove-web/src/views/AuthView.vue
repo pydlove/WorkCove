@@ -124,12 +124,12 @@ async function handleSubmit() {
     errorMessage.value = '请输入密码'
     return
   }
-  if (isRegisterMode.value && !/^\d{6}$/.test(emailCode.value.trim())) {
-    errorMessage.value = '请输入 6 位邮箱验证码'
+  if (Array.from(password.value).length < 6) {
+    errorMessage.value = '密码至少需要 6 个字符'
     return
   }
-  if (isRegisterMode.value && password.value.length < 8) {
-    errorMessage.value = '密码至少需要 8 个字符'
+  if (isRegisterMode.value && !/^\d{6}$/.test(emailCode.value.trim())) {
+    errorMessage.value = '请输入 6 位邮箱验证码'
     return
   }
   if (isRegisterMode.value && password.value !== confirmPassword.value) {
@@ -338,12 +338,14 @@ onBeforeUnmount(stopCountdown)
                     v-model="password"
                     :type="passwordVisible ? 'text' : 'password'"
                     name="password"
+                    minlength="6"
+                    maxlength="128"
                     :autocomplete="
                       isRegisterMode ? 'new-password' : 'current-password'
                     "
                     aria-label="密码"
                     :placeholder="
-                      isRegisterMode ? '至少 8 个字符' : '输入密码'
+                      isRegisterMode ? '至少 6 个字符' : '输入密码'
                     "
                   />
                   <button

@@ -108,6 +108,9 @@ function electronZipDirectory() {
 function buildWeb() {
   run('pnpm', ['build'], {
     cwd: path.join(projectDirectory, 'workcove-web'),
+    env: {
+      WORKCOVE_RELEASE_CODE: releaseCode,
+    },
   })
   return path.join(projectDirectory, 'workcove-web', 'dist')
 }
@@ -166,7 +169,7 @@ function buildDmg(application) {
     '-replace',
     'NSHumanReadableCopyright',
     '-string',
-    '© 2026 panyong',
+    'Copyright © 2026 Aiocloud',
     plist,
   ])
   run('codesign', ['--force', '--deep', '--sign', '-', application])

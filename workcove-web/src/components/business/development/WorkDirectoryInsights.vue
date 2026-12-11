@@ -4,7 +4,6 @@ import {
   ChartColumnIncreasing,
   Clock3,
   FolderOpen,
-  LoaderCircle,
   RefreshCw,
 } from '@lucide/vue'
 import {
@@ -16,6 +15,7 @@ import {
 
 import { inspectLocalDirectory } from '@/api/development'
 import UiDialog from '@/components/ui/UiDialog.vue'
+import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSegmentedControl from '@/components/ui/UiSegmentedControl.vue'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -370,10 +370,11 @@ function formatDirectoryModifiedAt(value: string | null) {
               title="重新扫描"
               @click="loadDirectorySummary(true)"
             >
-              <RefreshCw
+              <UiFidgetSpinner
+                v-if="directorySummaryLoading"
                 :size="13"
-                :class="{ 'is-spinning': directorySummaryLoading }"
               />
+              <RefreshCw v-else :size="13" />
             </button>
           </div>
         </header>
@@ -389,7 +390,7 @@ function formatDirectoryModifiedAt(value: string | null) {
           v-if="directorySummaryLoading && !directorySummary"
           class="directory-insights__storage-state"
         >
-          <LoaderCircle class="is-spinning" :size="16" />
+          <UiFidgetSpinner :size="16" />
           正在扫描文件数量和目录大小…
         </div>
         <template v-else-if="directorySummary">
@@ -846,10 +847,6 @@ function formatDirectoryModifiedAt(value: string | null) {
   background: transparent;
 }
 
-.is-spinning {
-  animation: directory-insights-spin 0.8s linear infinite;
-}
-
 .directory-insights__details {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(260px, 0.8fr);
@@ -1136,9 +1133,4 @@ function formatDirectoryModifiedAt(value: string | null) {
   }
 }
 
-@keyframes directory-insights-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 </style>

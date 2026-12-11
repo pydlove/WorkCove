@@ -2,19 +2,24 @@ import {
   deleteNoContentWithHeaders,
   get,
   postJsonNoContentWithHeaders,
+  postJsonArrayBufferWithHeaders,
   postJsonWithHeaders,
   putJsonWithHeaders,
 } from '@/api/http'
 import type {
   MailAccount,
   MailAccountInput,
+  MailContact,
+  MailContactInput,
   MailFolder,
   MailMessageDetail,
   MailMessagePage,
   MailMessageSummary,
+  MailOperationStatus,
   MailOutgoingInput,
   MailRule,
   MailRuleInput,
+  MailSearchResult,
   MailSyncResult,
 } from '@/types/mail'
 
@@ -25,6 +30,24 @@ const ACTION_HEADER = {
 export function listMailAccounts(workspaceId: string) {
   return get<MailAccount[]>(
     `/mail/accounts?workspaceId=${encodeURIComponent(workspaceId)}`,
+  )
+}
+
+export function listMailContacts(
+  workspaceId: string,
+  accountId: number,
+) {
+  return get<MailContact[]>(
+    `/mail/contacts?workspaceId=${encodeURIComponent(workspaceId)}&accountId=${encodeURIComponent(accountId)}`,
+  )
+}
+
+export function saveMailContact(input: MailContactInput) {
+  return putJsonWithHeaders<MailContact>(
+    '/mail/contacts',
+    input,
+    ACTION_HEADER,
+    30_000,
   )
 }
 
@@ -64,6 +87,22 @@ export function listMailInbox(input: {
     },
     ACTION_HEADER,
     60_000,
+  )
+}
+
+export function searchMailMessages(input: {
+  workspaceId: string
+  query: string
+  limit?: number
+}) {
+  return postJsonWithHeaders<MailSearchResult[]>(
+    '/mail/search',
+    {
+      ...input,
+      limit: input.limit ?? 20,
+    },
+    ACTION_HEADER,
+    30_000,
   )
 }
 
@@ -147,7 +186,53 @@ export function syncMail(input: {
     '/mail/sync',
     input,
     ACTION_HEADER,
-    300_000,
+    10_000,
+  )
+}
+
+export function getMailOperationStatus(input: {
+  workspaceId: string
+  accountId: number
+  operationId: number
+}) {
+  const query = new URLSearchParams({
+    workspaceId: input.workspaceId,
+    accountId: String(input.accountId),
+  })
+  return get<MailOperationStatus>(
+    `/mail/operations/${input.operationId}?${query.toString()}`,
+  )
+}
+
+export function listMailOperations(input: {
+  workspaceId: string
+  accountId: number
+  limit?: number
+}) {
+  const query = new URLSearchParams({
+    workspaceId: input.workspaceId,
+    accountId: String(input.accountId),
+    limit: String(input.limit ?? 30),
+  })
+  return get<MailOperationStatus[]>(
+    `/mail/operations?${query.toString()}`,
+  )
+}
+
+export function retryMailOperation(input: {
+  workspaceId: string
+  accountId: number
+  operationId: number
+}) {
+  const query = new URLSearchParams({
+    workspaceId: input.workspaceId,
+    accountId: String(input.accountId),
+  })
+  return postJsonNoContentWithHeaders(
+    `/mail/operations/${input.operationId}/retry?${query.toString()}`,
+    {},
+    ACTION_HEADER,
+    15_000,
   )
 }
 
@@ -243,6 +328,7 @@ export function moveMail(input: {
   accountId: number
   folder: string
   uid: string
+  messageId: string
   targetFolder: string
 }) {
   return postJsonNoContentWithHeaders(
@@ -253,17 +339,63 @@ export function moveMail(input: {
   )
 }
 
-export function mailExportUrl(input: {
+export function deleteMail(input: {
+  workspaceId: string
+  accountId: number
+  folder: string
+  uid: string
+  messageId: string
+}) {
+  return postJsonNoContentWithHeaders(
+    '/mail/delete',
+    input,
+    ACTION_HEADER,
+    10_000,
+  )
+}
+
+export function requestMailExport(input: {
   workspaceId: string
   accountId: number
   folder: string
   uid: string
 }) {
+  return postJsonWithHeaders<{ operationId: number }>(
+    '/mail/export',
+    input,
+    ACTION_HEADER,
+    10_000,
+  )
+}
+
+export function mailExportDownloadUrl(input: {
+  workspaceId: string
+  accountId: number
+  operationId: number
+}) {
   const query = new URLSearchParams({
     workspaceId: input.workspaceId,
     accountId: String(input.accountId),
-    folder: input.folder,
-    uid: input.uid,
   })
-  return `/api/mail/export?${query.toString()}`
+  return `/api/mail/export/${input.operationId}/download?${query.toString()}`
+}
+
+export function downloadMailAttachment(input: {
+  workspaceId: string
+  accountId: number
+  folder: string
+  uid: string
+  attachmentIndex: number
+}) {
+  return postJsonArrayBufferWithHeaders(
+    `/mail/attachments/${input.attachmentIndex}`,
+    {
+      workspaceId: input.workspaceId,
+      accountId: input.accountId,
+      folder: input.folder,
+      uid: input.uid,
+    },
+    ACTION_HEADER,
+    120_000,
+  )
 }

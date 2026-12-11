@@ -4,6 +4,15 @@ export type WorkNoteFilter =
   | 'resolved'
   | 'archived'
 
+export interface WorkNoteImage {
+  id: string
+  name: string
+  dataUrl: string
+  width: number
+  height: number
+  size: number
+}
+
 export interface WorkNote {
   id: string
   workspaceId: string
@@ -15,6 +24,7 @@ export interface WorkNote {
   pinned: boolean
   archived: boolean
   tags: string[]
+  images: WorkNoteImage[]
   createdAt: string
   updatedAt: string
 }
@@ -29,4 +39,5 @@ export interface WorkNoteInput {
   pinned: boolean
   archived: boolean
   tags: string[]
+  images?: WorkNoteImage[]
 }

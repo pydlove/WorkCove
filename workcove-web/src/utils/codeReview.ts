@@ -4,9 +4,7 @@ import type {
   CodeReviewRecord,
   ParsedCodeReviewResult,
 } from '@/types/codeReview'
-
-const HIGH_RISK_FILE =
-  /(^|\/)(auth|security|permission|permissions|payment|billing|migration|migrations)(\/|\.|$)|\.sql$|application[^/]*\.ya?ml$|(^|\/)package\.json$|(^|\/)pom\.xml$/i
+import type { CodexTask } from '@/types/codex'
 
 export function codeReviewPrompt(record: CodeReviewRecord) {
   return [
@@ -35,8 +33,8 @@ export function codeReviewPrompt(record: CodeReviewRecord) {
     '2. 重点检查正确性、异常处理、并发、安全、权限、数据库兼容、API 契约、资源释放、测试缺失和明显回归。',
     '3. 忽略锁文件、构建产物、纯格式化、自动生成代码和无关文件。',
     '4. 不要修改代码，不要提交，不要切换分支，不要执行会改变工作区的命令。',
-    '5. 只报告有代码证据的问题。没有把握、需要业务判断或高风险区域必须标记为需要人工审核。',
-    '6. 认证、权限、安全、支付、数据库迁移、发布配置等高风险文件的修改必须进入人工审核。',
+    '5. 只报告有代码证据的问题。确认存在缺陷、回归风险、业务风险或无法可靠判断时，才把 needsManual 设为 true。',
+    '6. 认证、权限、安全、支付、数据库迁移、发布配置等文件需要认真检查，但不要仅因为文件路径或类型就要求人工审核；经检查没有具体问题时可以正常通过。',
     '7. 如果无法完整读取差异，必须要求人工审核，不能因为代码量大而直接通过。',
     record.focus.trim()
       ? `8. 本次额外关注：${record.focus.trim()}`
@@ -63,7 +61,7 @@ export function codeReviewPrompt(record: CodeReviewRecord) {
     '</CODE_REVIEW_RESULT>',
     '',
     '只有所有改动均未发现需要人工介入的问题时，verdict 才能是 pass。',
-    '存在 blocking 问题、把握不足、高风险文件或需要业务确认时，verdict 必须是 manual。',
+    '存在 blocking 问题、明确风险、把握不足或需要业务确认时，verdict 必须是 manual；仅因文件类型高风险不构成 manual 理由。',
   ]
     .filter(Boolean)
     .join('\n')
@@ -71,7 +69,7 @@ export function codeReviewPrompt(record: CodeReviewRecord) {
 
 export function parseCodeReviewResult(
   raw: string,
-  changedFiles: string[] = [],
+  _changedFiles: string[] = [],
 ): ParsedCodeReviewResult | null {
   const match = raw.match(
     /<CODE_REVIEW_RESULT>\s*([\s\S]*?)\s*<\/CODE_REVIEW_RESULT>/i,
@@ -102,20 +100,12 @@ export function parseCodeReviewResult(
         )
         .slice(0, 80)
     : []
-  const coveredFiles = new Set(findings.map((finding) => finding.file))
-  for (const file of highRiskFiles(changedFiles)) {
-    if (coveredFiles.has(file)) continue
-    findings.push(highRiskFinding(file))
-    if (findings.length >= 120) break
-  }
   const requiresManual =
     verdict === 'manual' ||
-    highRiskFiles(changedFiles).length > 0 ||
     findings.some(
       (finding) =>
         finding.needsManual ||
-        finding.severity === 'blocking' ||
-        HIGH_RISK_FILE.test(finding.file),
+        finding.severity === 'blocking',
     )
   return {
     verdict: requiresManual ? 'manual' : 'pass',
@@ -128,29 +118,104 @@ export function parseCodeReviewResult(
   }
 }
 
-function highRiskFiles(files: string[]) {
-  return [
-    ...new Set(
-      files
-        .map((file) => file.trim())
-        .filter((file) => file && HIGH_RISK_FILE.test(file)),
-    ),
-  ]
+export function codeReviewPatchFromTask(
+  record: CodeReviewRecord,
+  task: CodexTask,
+): Partial<CodeReviewRecord> {
+  if (task.status === 'interrupted') {
+    return {
+      status: 'stopped',
+      summary:
+        task.error ||
+        'Codex 初审已停止，未生成评审结论。',
+      reviewedAt:
+        task.completedAt ?? new Date().toISOString(),
+    }
+  }
+  if (task.status !== 'completed') {
+    return {
+      status: 'failed',
+      summary:
+        task.error ||
+        'Codex 初审未完成，请查看会话记录后重试。',
+      reviewedAt:
+        task.completedAt ?? new Date().toISOString(),
+    }
+  }
+  const parsed = parseCodeReviewResult(
+    task.response,
+    record.changedFiles ?? [],
+  )
+  if (!parsed) {
+    return {
+      status: 'pending_manual',
+      summary:
+        'Codex 初审结果无法解析，已转人工处理，不会自动通过。',
+      rawResult: task.response.slice(0, 120_000),
+      reviewedAt:
+        task.completedAt ?? new Date().toISOString(),
+    }
+  }
+  return {
+    status:
+      parsed.verdict === 'manual'
+        ? 'pending_manual'
+        : 'passed',
+    summary: parsed.summary,
+    findings: parsed.findings,
+    rawResult: task.response.slice(0, 120_000),
+    reviewedAt:
+      task.completedAt ?? new Date().toISOString(),
+    iteration: record.iteration,
+  }
 }
 
-function highRiskFinding(file: string): CodeReviewFinding {
+function isLegacyRiskFinding(finding: CodeReviewFinding) {
+  return (
+    finding.id.startsWith('finding-risk-') &&
+    finding.title === '高风险文件改动需人工确认'
+  )
+}
+
+export function sanitizeLegacyCodeReviewRecord(
+  record: CodeReviewRecord,
+): CodeReviewRecord {
+  const legacyRiskCount = record.findings.filter(
+    isLegacyRiskFinding,
+  ).length
+  if (legacyRiskCount === 0) return record
+
+  let findings = record.findings.filter(
+    (finding) => !isLegacyRiskFinding(finding),
+  )
+  let status = record.status
+  let summary = record.summary
+  if (
+    status === 'pending_manual' &&
+    findings.length === 0 &&
+    record.rawResult
+  ) {
+    const parsed = parseCodeReviewResult(record.rawResult)
+    if (parsed) {
+      findings = parsed.findings.filter(
+        (finding) => !isLegacyRiskFinding(finding),
+      )
+      summary = parsed.summary
+      const requiresManual =
+        parsed.verdict === 'manual' ||
+        findings.some(
+          (finding) =>
+            finding.needsManual ||
+            finding.severity === 'blocking',
+        )
+      status = requiresManual ? 'pending_manual' : 'passed'
+    }
+  }
   return {
-    id: `finding-risk-${stableHash(file)}`,
-    title: '高风险文件改动需人工确认',
-    file,
-    line: null,
-    severity: 'warning',
-    needsManual: true,
-    reason:
-      '本次评审范围包含认证、权限、安全、数据库迁移或发布配置等高风险文件。即使 Codex 未将其列为具体问题，也需要人工确认改动意图和影响。',
-    suggestion:
-      '检查该文件的变更范围、调用方和测试覆盖；确认无需修改后，可以将此条标记为误报。',
-    status: 'pending',
+    ...record,
+    findings,
+    status,
+    summary,
   }
 }
 
@@ -224,8 +289,7 @@ function normalizeFinding(
     severity,
     needsManual:
       item.needsManual === true ||
-      severity === 'blocking' ||
-      HIGH_RISK_FILE.test(file),
+      severity === 'blocking',
     reason: text(item.reason).slice(0, 4000),
     suggestion: text(item.suggestion).slice(0, 4000),
     status: 'pending',

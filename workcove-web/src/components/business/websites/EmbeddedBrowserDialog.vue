@@ -9,8 +9,10 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Pin,
   Plus,
   RotateCw,
+  Star,
   X,
 } from '@lucide/vue'
 import {
@@ -26,8 +28,21 @@ import {
 import UiDialog from '@/components/ui/UiDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
+import ShortcutDialog from '@/components/business/workbench/ShortcutDialog.vue'
 import VaultPasswordPicker from '@/components/business/vault/VaultPasswordPicker.vue'
+import {
+  DEFAULT_WEBSITE_CATEGORY,
+  websiteHostname,
+} from '@/services/localShortcuts'
+import { useAuthStore } from '@/stores/useAuthStore'
+import { useShortcutStore } from '@/stores/useShortcutStore'
+import type { ShortcutInput } from '@/types/shortcut'
 import type { VaultEntry } from '@/types/vault'
+import { DEFAULT_WORKSPACE_ID } from '@/types/workspace'
+import {
+  findBookmarkedWebsite,
+  normalizedBookmarkUrl,
+} from '@/utils/websiteBookmark'
 
 const props = defineProps<{
   url: string
@@ -40,6 +55,8 @@ const emit = defineEmits<{
   notify: [message: string]
 }>()
 
+const auth = useAuthStore()
+const shortcuts = useShortcutStore()
 const desktop = window.workCoveDesktop
 const surface = ref<HTMLElement | null>(null)
 const restoreButton = ref<HTMLButtonElement | null>(null)
@@ -49,6 +66,7 @@ const address = ref(initialAddress)
 const currentUrl = ref(props.url)
 const pageTitle = ref(props.title ?? '')
 const tabs = ref<EmbeddedBrowserTabState[]>([])
+const failedFaviconUrls = ref<string[]>([])
 const activeTabId = ref('')
 const loading = ref(true)
 const canGoBack = ref(false)
@@ -58,6 +76,7 @@ const minimized = ref(false)
 const browserError = ref('')
 const addressFocused = ref(false)
 const credentialPickerOpen = ref(false)
+const bookmarkDialogOpen = ref(false)
 const vaultPickerBusy = ref(false)
 const credentialFillBusy = ref(false)
 const credentialPickerError = ref('')
@@ -103,6 +122,40 @@ const currentOrigin = computed(() => {
     return ''
   }
 })
+const bookmarkWorkspaceId = computed(
+  () => props.workspaceId || DEFAULT_WORKSPACE_ID,
+)
+const bookmarkCategories = computed(
+  () =>
+    shortcuts.categoriesByWorkspace[bookmarkWorkspaceId.value] ?? [
+      DEFAULT_WEBSITE_CATEGORY,
+    ],
+)
+const normalizedCurrentUrl = computed(() =>
+  normalizedBookmarkUrl(currentUrl.value),
+)
+const canBookmarkPage = computed(
+  () => Boolean(normalizedCurrentUrl.value),
+)
+const bookmarkedWebsite = computed(() => {
+  return findBookmarkedWebsite(
+    shortcuts.websites,
+    bookmarkWorkspaceId.value,
+    currentUrl.value,
+  )
+})
+const bookmarkInitialName = computed(() => {
+  const tabTitle = activeTab.value?.title.trim()
+  if (tabTitle) return tabTitle
+  const title = pageTitle.value.trim() || props.title?.trim()
+  if (title) return title
+  return canBookmarkPage.value
+    ? websiteHostname(currentUrl.value)
+    : ''
+})
+const bookmarkDefaultCategory = computed(
+  () => bookmarkedWebsite.value?.category || DEFAULT_WEBSITE_CATEGORY,
+)
 const credentialPickerBusy = computed(
   () => vaultPickerBusy.value || credentialFillBusy.value,
 )
@@ -133,6 +186,7 @@ function syncBrowserBounds() {
   if (
     minimized.value ||
     credentialPickerOpen.value ||
+    bookmarkDialogOpen.value ||
     !surface.value ||
     !desktop
   ) {
@@ -149,7 +203,13 @@ function syncBrowserBounds() {
 }
 
 function scheduleBoundsSync() {
-  if (minimized.value || credentialPickerOpen.value) return
+  if (
+    minimized.value ||
+    credentialPickerOpen.value ||
+    bookmarkDialogOpen.value
+  ) {
+    return
+  }
   if (syncFrame) window.cancelAnimationFrame(syncFrame)
   syncFrame = window.requestAnimationFrame(() => {
     syncFrame = 0
@@ -228,6 +288,35 @@ function handleWindowResize() {
   })
 }
 
+function handleWindowActivation() {
+  if (
+    closed ||
+    minimized.value ||
+    credentialPickerOpen.value ||
+    bookmarkDialogOpen.value
+  ) {
+    return
+  }
+  scheduleBoundsSync()
+  window.setTimeout(() => {
+    if (
+      closed ||
+      minimized.value ||
+      credentialPickerOpen.value ||
+      bookmarkDialogOpen.value
+    ) {
+      return
+    }
+    void desktop?.refreshEmbeddedBrowserView().catch(() => false)
+  }, 100)
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') {
+    handleWindowActivation()
+  }
+}
+
 function applyBrowserState(state: EmbeddedBrowserState) {
   if (!state.active) return
   tabs.value = Array.isArray(state.tabs) ? state.tabs : []
@@ -276,6 +365,16 @@ function tabLabel(tab: EmbeddedBrowserTabState) {
   }
 }
 
+function tabFaviconUrl(tab: EmbeddedBrowserTabState) {
+  const url = tab.faviconUrl?.trim() ?? ''
+  return url && !failedFaviconUrls.value.includes(url) ? url : ''
+}
+
+function markFaviconFailed(url: string) {
+  if (!url || failedFaviconUrls.value.includes(url)) return
+  failedFaviconUrls.value = [...failedFaviconUrls.value, url]
+}
+
 async function activateTab(tabId: string) {
   if (!desktop || !tabId || tabId === activeTabId.value) return
   browserError.value = ''
@@ -307,6 +406,28 @@ async function createTab() {
   }
 }
 
+async function openUrlInNewTab(rawUrl: string) {
+  if (!desktop) return
+  const target = withDefaultProtocol(rawUrl)
+  if (!target) return
+  browserError.value = ''
+  try {
+    await desktop.newEmbeddedBrowserTab(target)
+    if (minimized.value) {
+      await restoreBrowser()
+    } else {
+      await nextTick()
+      scheduleBoundsSync()
+    }
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '无法打开网址',
+    )
+    throw error
+  }
+}
+
 async function closeTab(tabId: string) {
   if (!desktop) return
   try {
@@ -326,6 +447,21 @@ async function closeTab(tabId: string) {
   }
 }
 
+async function showTabMenu(tabId: string) {
+  if (!desktop) return
+  try {
+    const error = await desktop.showEmbeddedBrowserTabMenu(tabId)
+    if (error) emit('notify', error)
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error
+        ? error.message
+        : '无法打开标签页菜单',
+    )
+  }
+}
+
 async function minimizeBrowser() {
   if (minimized.value) return
   minimized.value = true
@@ -341,8 +477,15 @@ async function minimizeBrowser() {
 async function restoreBrowser() {
   if (!minimized.value) return
   minimized.value = false
-  await desktop?.setEmbeddedBrowserVisible(true)
   await nextTick()
+  if (closed) return
+  await new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve())
+  })
+  if (closed) return
+  syncBrowserBounds()
+  await desktop?.setEmbeddedBrowserVisible(true)
+  await desktop?.refreshEmbeddedBrowserView()
   scheduleBoundsSync()
 }
 
@@ -370,6 +513,7 @@ function showMenu() {
 
 function handleCommand(command: string) {
   if (command === 'close') {
+    if (minimized.value) return
     void closeBrowser()
   }
   if (command === 'toggle-fullscreen') {
@@ -378,8 +522,9 @@ function handleCommand(command: string) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (credentialPickerOpen.value) return
+  if (credentialPickerOpen.value || bookmarkDialogOpen.value) return
   if (event.key === 'Escape') {
+    if (minimized.value) return
     event.preventDefault()
     void closeBrowser()
     return
@@ -412,11 +557,10 @@ async function openCredentialPicker() {
   credentialPickerError.value = ''
   vaultPickerBusy.value = false
   credentialFillBusy.value = false
-  credentialPickerOpen.value = true
   try {
     await desktop.setEmbeddedBrowserVisible(false)
+    credentialPickerOpen.value = true
   } catch (error) {
-    credentialPickerOpen.value = false
     emit(
       'notify',
       error instanceof Error ? error.message : '无法打开密码库',
@@ -487,6 +631,60 @@ async function closeCredentialPicker() {
   await restoreBrowserAfterCredentialPicker()
 }
 
+async function openBookmarkDialog() {
+  if (!canBookmarkPage.value) {
+    emit('notify', '当前页面不能收藏到网址库')
+    return
+  }
+  try {
+    await desktop?.setEmbeddedBrowserVisible(false)
+    bookmarkDialogOpen.value = true
+    await nextTick()
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '无法打开网页收藏',
+    )
+  }
+}
+
+async function closeBookmarkDialog() {
+  if (!bookmarkDialogOpen.value) return
+  bookmarkDialogOpen.value = false
+  await nextTick()
+  if (closed || minimized.value) return
+  await desktop?.setEmbeddedBrowserVisible(true)
+  scheduleBoundsSync()
+}
+
+function saveBookmark(input: ShortcutInput) {
+  try {
+    const wasBookmarked = Boolean(bookmarkedWebsite.value)
+    shortcuts.saveShortcut({
+      ...input,
+      workspaceId: bookmarkWorkspaceId.value,
+    })
+    emit(
+      'notify',
+      wasBookmarked
+        ? `网页收藏「${input.name}」已更新`
+        : `已收藏到网址：${input.name}`,
+    )
+    void closeBookmarkDialog()
+  } catch (error) {
+    emit(
+      'notify',
+      error instanceof Error ? error.message : '无法保存网页收藏',
+    )
+  }
+}
+
+function removeBookmark(id: string) {
+  shortcuts.removeShortcut(id)
+  emit('notify', '已取消网页收藏')
+  void closeBookmarkDialog()
+}
+
 async function fillSelectedCredential(
   selection: { entry: VaultEntry; password: string } | null,
 ) {
@@ -550,6 +748,12 @@ watch(minimized, async (active) => {
   dockResizeObserver.observe(dock.value)
 })
 
+watch(
+  () => auth.email,
+  (email) => shortcuts.load(email),
+  { immediate: true },
+)
+
 onMounted(async () => {
   if (!desktop) {
     emit('notify', '内置浏览器仅支持桌面客户端')
@@ -566,10 +770,20 @@ onMounted(async () => {
   window.addEventListener('resize', handleWindowResize)
   window.addEventListener('scroll', scheduleBoundsSync, true)
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('focus', handleWindowActivation)
+  document.addEventListener(
+    'visibilitychange',
+    handleVisibilityChange,
+  )
 
   try {
-    const error = await desktop.openEmbeddedBrowser(props.url)
-    if (error) browserError.value = error
+    const existing = await desktop.getEmbeddedBrowserState()
+    if (existing.active && existing.tabs.length > 0) {
+      applyBrowserState(existing)
+    } else {
+      const error = await desktop.openEmbeddedBrowser(props.url)
+      if (error) browserError.value = error
+    }
   } catch (error) {
     browserError.value =
       error instanceof Error ? error.message : '无法打开内置浏览器'
@@ -586,6 +800,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('scroll', scheduleBoundsSync, true)
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('focus', handleWindowActivation)
+  document.removeEventListener(
+    'visibilitychange',
+    handleVisibilityChange,
+  )
   desktop?.offEmbeddedBrowserState()
   desktop?.offEmbeddedBrowserCommand()
   desktop?.offEmbeddedBrowserCredentialFillRequest()
@@ -596,8 +815,15 @@ onBeforeUnmount(() => {
       message: '内置浏览器已关闭，密码库填充已取消',
     })
   }
-  if (!closed) void desktop?.closeEmbeddedBrowser()
+  if (!closed) {
+    void desktop?.setEmbeddedBrowserVisible(false)
+  }
   window.requestAnimationFrame(() => previousFocus.value?.focus())
+})
+
+defineExpose({
+  openUrlInNewTab,
+  restoreBrowser,
 })
 </script>
 
@@ -605,6 +831,7 @@ onBeforeUnmount(() => {
   <UiDialog
     :title="windowTitle"
     variant="browser"
+    stacking="browser"
     height="tall"
     :suspended="minimized"
     @close="closeBrowser"
@@ -628,7 +855,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               aria-label="最小化内置浏览器"
-              title="最小化到页脚"
+              title="最小化到右下角"
               @click="minimizeBrowser"
             >
               <Minus :size="14" />
@@ -673,7 +900,9 @@ onBeforeUnmount(() => {
               :class="{
                 'embedded-browser__tab--active':
                   tab.id === activeTabId,
+                'embedded-browser__tab--pinned': tab.pinned,
               }"
+              @contextmenu.prevent.stop="showTabMenu(tab.id)"
             >
               <button
                 class="embedded-browser__tab-main"
@@ -687,7 +916,20 @@ onBeforeUnmount(() => {
                   v-if="tab.loading"
                   :size="12"
                 />
+                <img
+                  v-else-if="tabFaviconUrl(tab)"
+                  class="embedded-browser__tab-favicon"
+                  :src="tabFaviconUrl(tab)"
+                  alt=""
+                  @error="markFaviconFailed(tabFaviconUrl(tab))"
+                />
                 <Globe2 v-else :size="12" />
+                <Pin
+                  v-if="tab.pinned"
+                  class="embedded-browser__tab-pin"
+                  :size="10"
+                  aria-label="已固定"
+                />
                 <span class="embedded-browser__tab-title">
                   {{ tabLabel(tab) }}
                 </span>
@@ -777,6 +1019,31 @@ onBeforeUnmount(() => {
           >
             <KeyRound :size="15" />
           </button>
+          <button
+            class="embedded-browser__icon-button embedded-browser__bookmark-button"
+            :class="{
+              'embedded-browser__bookmark-button--active':
+                bookmarkedWebsite,
+            }"
+            type="button"
+            :aria-label="
+              bookmarkedWebsite
+                ? '编辑当前网页收藏'
+                : '收藏当前网页'
+            "
+            :title="
+              bookmarkedWebsite
+                ? '编辑网页收藏'
+                : '收藏到网址'
+            "
+            :disabled="!canBookmarkPage"
+            @click="openBookmarkDialog"
+          >
+            <Star
+              :size="15"
+              :fill="bookmarkedWebsite ? 'currentColor' : 'none'"
+            />
+          </button>
         </form>
 
         <p
@@ -843,6 +1110,24 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 
+  <ShortcutDialog
+    v-if="bookmarkDialogOpen"
+    mode="website"
+    :shortcut="bookmarkedWebsite"
+    :categories="bookmarkCategories"
+    :default-category="bookmarkDefaultCategory"
+    :initial-name="bookmarkInitialName"
+    :initial-target="currentUrl"
+    :title-override="
+      bookmarkedWebsite ? '编辑网页收藏' : '收藏当前网页'
+    "
+    description-override="收藏后会出现在当前工作空间的网址库，可从工作台快速打开。"
+    stacking="browser-dialog"
+    @close="closeBookmarkDialog"
+    @save="saveBookmark"
+    @remove="removeBookmark"
+  />
+
   <UiDialog
     v-if="credentialPickerOpen"
     title="从密码库填充"
@@ -850,6 +1135,7 @@ onBeforeUnmount(() => {
     size="wide"
     height="standard"
     scroll-mode="body"
+    stacking="browser-dialog"
     @close="closeCredentialPicker"
   >
     <div class="embedded-browser__vault-picker">
@@ -859,6 +1145,7 @@ onBeforeUnmount(() => {
         :preferred-name="automationCredentialName"
         label="登录信息"
         description="优先显示与当前网站匹配的密码库条目。"
+        stacking="browser-dialog"
         @select="fillSelectedCredential"
         @busy="vaultPickerBusy = $event"
       />
@@ -1020,6 +1307,16 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-control);
 }
 
+.embedded-browser__tab--pinned {
+  min-width: 108px;
+  flex-basis: 150px;
+}
+
+.embedded-browser__tab-pin {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
 .embedded-browser__tab-main {
   display: flex;
   min-width: 0;
@@ -1034,8 +1331,16 @@ onBeforeUnmount(() => {
 }
 
 .embedded-browser__tab-main > svg,
+.embedded-browser__tab-favicon,
 .embedded-browser__tab-main :deep(.ui-fidget-spinner) {
   flex: 0 0 auto;
+}
+
+.embedded-browser__tab-favicon {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  border-radius: 2px;
 }
 
 .embedded-browser__tab-title {
@@ -1119,6 +1424,10 @@ onBeforeUnmount(() => {
 
 .embedded-browser__icon-button:disabled {
   opacity: 0.38;
+}
+
+.embedded-browser__bookmark-button--active {
+  color: var(--system-orange);
 }
 
 .embedded-browser__address {
@@ -1211,7 +1520,7 @@ onBeforeUnmount(() => {
   position: fixed;
   right: var(--space-4);
   bottom: 52px;
-  z-index: var(--z-overlay);
+  z-index: var(--z-browser);
   display: flex;
   max-width: min(360px, calc(100vw - 32px));
   align-items: center;

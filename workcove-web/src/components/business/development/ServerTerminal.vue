@@ -33,6 +33,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   notify: [message: string]
+  connected: []
 }>()
 
 const session = useAuthStore()
@@ -153,6 +154,7 @@ function connect() {
           `\x1b[38;5;244mSSH ${message.firstTrust ? '首次信任主机' : '主机指纹'} ${message.fingerprint}\x1b[0m\r\n`,
         )
       }
+      emit('connected')
       terminal?.focus()
       return
     }

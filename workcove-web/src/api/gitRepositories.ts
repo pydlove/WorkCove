@@ -7,6 +7,7 @@ import type {
   GitOperationResult,
   GitRepositoryStatistics,
   GitRepositoryStatus,
+  GitRepositoryDiscovery,
   GitReviewContext,
 } from '@/types/gitRepository'
 
@@ -20,6 +21,15 @@ export function inspectGitRepository(path: string) {
     { path },
     ACTION_HEADER,
     20_000,
+  )
+}
+
+export function discoverGitRepositories(path: string, query: string) {
+  return postJsonWithHeaders<GitRepositoryDiscovery[]>(
+    '/development/git/discover',
+    { path, query },
+    ACTION_HEADER,
+    120_000,
   )
 }
 

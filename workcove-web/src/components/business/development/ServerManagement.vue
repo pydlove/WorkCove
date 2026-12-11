@@ -31,6 +31,7 @@ import UiSearchInput from '@/components/ui/UiSearchInput.vue'
 import { usePagination } from '@/composables/usePagination'
 import { useManagedServerStore } from '@/stores/useManagedServerStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type {
   ManagedServer,
   ManagedServerInput,
@@ -38,6 +39,11 @@ import type {
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const servers = useManagedServerStore()
@@ -49,6 +55,7 @@ const duplicateDialog = ref(false)
 const transferServer = ref<ManagedServer | null>(null)
 const selectionMode = ref(false)
 const selectedServerIds = ref<number[]>([])
+const probingServerIds = ref<number[]>([])
 const batchTransferMode = ref<WorkspaceTransferMode | null>(null)
 const terminalServer = ref<ManagedServer | null>(null)
 const fileServer = ref<ManagedServer | null>(null)
@@ -58,7 +65,15 @@ const filteredServers = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase('zh-CN')
   if (!query) return servers.servers
   return servers.servers.filter((server) =>
-    `${server.name} ${server.host} ${server.port} ${server.username}`
+    [
+      server.name,
+      server.host,
+      server.port,
+      server.username,
+      server.inventory?.operatingSystem ?? '',
+      server.inventory?.cpuModel ?? '',
+    ]
+      .join(' ')
       .toLocaleLowerCase('zh-CN')
       .includes(query),
   )
@@ -68,6 +83,17 @@ const {
   pageItems: pagedServers,
   setPage,
 } = usePagination(filteredServers, () => searchQuery.value)
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    searchQuery.value = request.text
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
+)
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -231,6 +257,44 @@ function connectTerminal(server: ManagedServer) {
   terminalServer.value = server
 }
 
+function formatInventoryBytes(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return '未知'
+  const gibibytes = value / 1024 / 1024 / 1024
+  if (gibibytes >= 1024) {
+    return `${(gibibytes / 1024).toFixed(1)} TB`
+  }
+  if (gibibytes >= 10) return `${Math.round(gibibytes)} GB`
+  return `${gibibytes.toFixed(1)} GB`
+}
+
+async function probeServerInventory(server: ManagedServer) {
+  if (
+    probingServerIds.value.includes(server.id) ||
+    !workspaces.activeWorkspaceId
+  ) {
+    return
+  }
+  probingServerIds.value = [
+    ...probingServerIds.value,
+    server.id,
+  ]
+  try {
+    const updated = await servers.probeInventory(server.id)
+    if (terminalServer.value?.id === updated.id) {
+      terminalServer.value = updated
+    }
+  } catch (error) {
+    emit(
+      'notify',
+      `服务器已连接，但硬件信息探测失败：${errorMessage(error)}`,
+    )
+  } finally {
+    probingServerIds.value = probingServerIds.value.filter(
+      (id) => id !== server.id,
+    )
+  }
+}
+
 function openFiles(server: ManagedServer) {
   terminalServer.value = null
   fileServer.value = server
@@ -252,6 +316,7 @@ watch(
     batchTransferMode.value = null
     selectionMode.value = false
     selectedServerIds.value = []
+    probingServerIds.value = []
     void loadServers(true)
   },
 )
@@ -267,12 +332,14 @@ watch(
     <ServerTerminal
       v-if="terminalServer"
       :server="terminalServer"
+      @connected="probeServerInventory(terminalServer)"
       @close="terminalServer = null"
       @notify="emit('notify', $event)"
     />
     <ServerFileManager
       v-else-if="fileServer"
       :server="fileServer"
+      @connected="probeServerInventory(fileServer)"
       @close="fileServer = null"
       @notify="emit('notify', $event)"
     />
@@ -339,12 +406,58 @@ watch(
           <span class="server-row__icon">
             <Server :size="18" />
           </span>
-          <span class="server-row__copy">
+          <div class="server-row__copy">
             <strong>{{ serverItem.name }}</strong>
             <small>
               {{ serverItem.username }}@{{ serverItem.host }}:{{ serverItem.port }}
             </small>
-          </span>
+            <div
+              v-if="serverItem.inventory"
+              class="server-row__inventory"
+            >
+              <span>
+                {{
+                  serverItem.inventory.cpuCores > 0
+                    ? `${serverItem.inventory.cpuCores} 核`
+                    : '核数未知'
+                }}
+              </span>
+              <span>
+                {{ formatInventoryBytes(serverItem.inventory.memoryBytes) }}
+                内存
+              </span>
+              <span title="根分区容量">
+                {{ formatInventoryBytes(serverItem.inventory.diskBytes) }}
+                磁盘
+              </span>
+              <span
+                class="server-row__inventory-detail"
+                :title="serverItem.inventory.cpuModel"
+              >
+                {{ serverItem.inventory.cpuModel }}
+              </span>
+              <span
+                class="server-row__inventory-detail"
+                :title="`${serverItem.inventory.architecture} · ${serverItem.inventory.operatingSystem}`"
+              >
+                {{ serverItem.inventory.architecture }}
+                · {{ serverItem.inventory.operatingSystem }}
+              </span>
+            </div>
+            <span
+              v-else-if="probingServerIds.includes(serverItem.id)"
+              class="server-row__inventory-state"
+            >
+              <UiFidgetSpinner :size="10" />
+              正在探测硬件信息…
+            </span>
+            <span
+              v-else
+              class="server-row__inventory-state"
+            >
+              连接成功后自动探测硬件信息
+            </span>
+          </div>
         </div>
 
         <div class="server-row__actions">
@@ -585,6 +698,40 @@ watch(
   font-size: var(--font-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.server-row__inventory {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+}
+
+.server-row__inventory > span:not(:first-child)::before {
+  margin-right: 10px;
+  color: var(--text-subtle);
+  content: "·";
+}
+
+.server-row__inventory-detail {
+  overflow: hidden;
+  max-width: min(360px, 42vw);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-row__inventory-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
 }
 
 .server-row__actions {

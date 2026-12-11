@@ -51,4 +51,5 @@
         DELETE FROM auth_session
         WHERE token_hash = #{tokenHash}
     </delete>
+
 </mapper>

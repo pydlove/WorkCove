@@ -11,6 +11,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
 } from 'vue'
 
 import { ApiError } from '@/api/http'
@@ -35,6 +36,12 @@ import type {
   VaultEntry,
   VaultEntryInput,
 } from '@/types/vault'
+import type { UiDialogStacking } from '@/types/ui'
+import {
+  autoSelectVaultCredential,
+  rankVaultCredentialEntries,
+  type VaultCredentialMatchReason,
+} from '@/utils/vaultCredentialMatch'
 
 type VaultState = 'checking' | 'locked' | 'unlocked'
 
@@ -52,8 +59,12 @@ const props = withDefaults(
     description?: string
     required?: boolean
     defaultCategory?: string
+    defaultEntryName?: string
     preferredUrl?: string
     preferredName?: string
+    autoSelect?: boolean
+    matchOnly?: boolean
+    stacking?: UiDialogStacking
   }>(),
   {
     selectedEntryId: null,
@@ -62,14 +73,19 @@ const props = withDefaults(
     description: '',
     required: undefined,
     defaultCategory: '邮箱',
+    defaultEntryName: '',
     preferredUrl: '',
     preferredName: '',
+    autoSelect: false,
+    matchOnly: false,
+    stacking: 'default',
   },
 )
 
 const emit = defineEmits<{
   select: [selection: VaultCredentialSelection | null]
   busy: [busy: boolean]
+  overlay: [open: boolean]
 }>()
 
 const auth = useAuthStore()
@@ -102,44 +118,45 @@ const selectedValue = computed({
     void selectEntry(value)
   },
 })
-const preferredOrigin = computed(() => {
-  try {
-    return new URL(props.preferredUrl).origin
-  } catch {
-    return ''
-  }
-})
-const orderedEntries = computed(() =>
-  [...entries.value].sort((left, right) => {
-    const leftMatches =
-      preferredOrigin.value &&
-      entryOrigin(left.url) === preferredOrigin.value
-    const rightMatches =
-      preferredOrigin.value &&
-      entryOrigin(right.url) === preferredOrigin.value
-    return Number(rightMatches) - Number(leftMatches)
-  }),
+const matchContext = computed(() => ({
+  url: props.preferredUrl,
+  credentialName: props.preferredName,
+}))
+const rankedEntries = computed(() =>
+  rankVaultCredentialEntries(entries.value, matchContext.value),
 )
+const orderedEntries = computed(() => {
+  const candidates = props.matchOnly
+    ? rankedEntries.value.filter((candidate) => candidate.score > 0)
+    : rankedEntries.value
+  return candidates.map((candidate) => candidate.entry)
+})
 const entryOptions = computed(() =>
-  orderedEntries.value.map((entry) => ({
-    value: String(entry.id),
-    label: entry.name,
-    description: [entry.username, entry.category]
-      .concat(
-        preferredOrigin.value &&
-          entryOrigin(entry.url) === preferredOrigin.value
-          ? ['当前网站']
-          : [],
-      )
-      .filter(Boolean)
-      .join(' · '),
-  })),
+  orderedEntries.value.map((entry) => {
+    const reasons =
+      rankedEntries.value.find(
+        (candidate) => candidate.entry.id === entry.id,
+      )?.reasons ?? []
+    return {
+      value: String(entry.id),
+      label: entry.name,
+      description: [
+        entry.username,
+        entry.category,
+        ...reasons.map(matchReasonLabel),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    }
+  }),
 )
 const resolvedDescription = computed(() =>
   props.description ||
-  (props.hasExistingPassword
-    ? '可选；不选择时继续使用当前已保存的密码。'
-    : '必须从密码库选择，不能手动输入密码。'),
+  (props.autoSelect && props.matchOnly
+    ? '解锁密码库后会自动匹配当前网站并填充，无需手动选择。'
+    : props.hasExistingPassword
+      ? '可选；不选择时继续使用当前已保存的密码。'
+      : '必须从密码库选择，不能手动输入密码。'),
 )
 const resolvedRequired = computed(
   () => props.required ?? !props.hasExistingPassword,
@@ -153,6 +170,14 @@ onBeforeUnmount(() => {
   unlockPassword.value = ''
   unlockError.value = ''
 })
+
+watch(
+  [unlockDialogOpen, addEntryOpen],
+  ([unlockOpen, addOpen]) => {
+    emit('overlay', unlockOpen || addOpen)
+  },
+  { flush: 'post' },
+)
 
 async function loadStatus() {
   state.value = 'checking'
@@ -212,14 +237,17 @@ async function loadEntries() {
 
 async function autoSelectPreferredEntry(nextEntries: VaultEntry[]) {
   const preferredName = props.preferredName.trim()
-  let entry = preferredName
-    ? nextEntries.find((item) => item.name === preferredName)
-    : undefined
-  if (!entry && preferredOrigin.value) {
-    const originMatches = nextEntries.filter(
-      (item) => entryOrigin(item.url) === preferredOrigin.value,
-    )
-    if (originMatches.length === 1) entry = originMatches[0]
+  let entry = props.autoSelect
+    ? autoSelectVaultCredential(nextEntries, matchContext.value)
+    : preferredName
+      ? nextEntries.find((item) => item.name === preferredName)
+      : null
+  if (!entry && !props.autoSelect) {
+    const originMatch = rankVaultCredentialEntries(
+      nextEntries,
+      matchContext.value,
+    ).find((candidate) => candidate.reasons.includes('origin'))
+    entry = originMatch?.entry ?? null
   }
   if (entry && entry.id !== props.selectedEntryId) {
     await selectEntry(String(entry.id))
@@ -288,15 +316,11 @@ function clearSelection() {
   emit('select', null)
 }
 
-function entryOrigin(value: string) {
-  try {
-    const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-      ? parsed.origin
-      : ''
-  } catch {
-    return ''
-  }
+function matchReasonLabel(reason: VaultCredentialMatchReason) {
+  if (reason === 'origin') return '当前网站'
+  if (reason === 'host') return '同主机同端口'
+  if (reason === 'name') return '条目名称匹配'
+  return ''
 }
 
 function handleVaultError(error: unknown) {
@@ -338,45 +362,22 @@ function errorText(error: unknown) {
     <div v-else-if="state === 'locked'" class="vault-password-picker__locked">
       <p>
         <LockKeyhole :size="14" />
-        密码库已锁定，验证登录密码后即可选择{{ label }}。
+        {{
+          autoSelect && matchOnly
+            ? '密码库已锁定，输入密码库访问密码后会自动匹配并登录当前网站。'
+            : `密码库已锁定，验证登录密码后即可选择${label}。`
+        }}
       </p>
       <UiButton size="lg" @click="openUnlockDialog">
         <LockKeyhole :size="14" />
-        解锁密码库
+        {{ autoSelect && matchOnly ? '输入访问密码' : '解锁密码库' }}
       </UiButton>
     </div>
 
     <div v-else class="vault-password-picker__entries">
-      <div class="vault-password-picker__select">
-        <UiSelect
-          v-model="selectedValue"
-          :options="entryOptions"
-          size="lg"
-          placeholder="请选择密码库条目"
-          :aria-label="`从密码库选择${label}`"
-          :disabled="loadingEntries || selecting"
-          searchable
-        />
-        <button
-          class="vault-password-picker__refresh"
-          type="button"
-          title="刷新密码库"
-          aria-label="刷新密码库"
-          :disabled="loadingEntries"
-          @click="loadEntries"
-        >
-          <UiFidgetSpinner v-if="loadingEntries" :size="14" />
-          <RefreshCw v-else :size="14" />
-        </button>
-        <UiButton size="lg" @click="openAddEntry">
-          <Plus :size="13" />
-          添加密码
-        </UiButton>
-      </div>
-
       <div v-if="selecting" class="vault-password-picker__state">
         <UiFidgetSpinner :size="14" />
-        正在读取密码…
+        {{ autoSelect ? '正在自动匹配并读取密码…' : '正在读取密码…' }}
       </div>
 
       <div v-else-if="selectedEntry" class="vault-password-picker__selected">
@@ -391,21 +392,64 @@ function errorText(error: unknown) {
             }}
           </small>
         </div>
-        <button type="button" @click="clearSelection">
+        <button
+          v-if="!autoSelect"
+          type="button"
+          @click="clearSelection"
+        >
           移除选择
         </button>
       </div>
 
       <div
-        v-else-if="!loadingEntries && entries.length === 0"
+        v-else-if="
+          !loadingEntries &&
+          (entries.length === 0 ||
+            (matchOnly && orderedEntries.length === 0))
+        "
         class="vault-password-picker__empty"
       >
-        <p>密码库中还没有条目，请先添加一个密码。</p>
+        <p>
+          {{
+            entries.length === 0
+              ? '密码库中还没有条目，请先添加一个密码。'
+              : '没有找到关联当前网站的密码，请编辑条目添加该网址后再登录。'
+          }}
+        </p>
         <UiButton size="lg" @click="openAddEntry">
           <Plus :size="13" />
           添加密码
         </UiButton>
       </div>
+
+      <template v-else>
+        <div class="vault-password-picker__select">
+          <UiSelect
+            v-model="selectedValue"
+            :options="entryOptions"
+            size="lg"
+            placeholder="请选择密码库条目"
+            :aria-label="`从密码库选择${label}`"
+            :disabled="loadingEntries || selecting"
+            searchable
+          />
+          <button
+            class="vault-password-picker__refresh"
+            type="button"
+            title="刷新密码库"
+            aria-label="刷新密码库"
+            :disabled="loadingEntries"
+            @click="loadEntries"
+          >
+            <UiFidgetSpinner v-if="loadingEntries" :size="14" />
+            <RefreshCw v-else :size="14" />
+          </button>
+          <UiButton size="lg" @click="openAddEntry">
+            <Plus :size="13" />
+            添加密码
+          </UiButton>
+        </div>
+      </template>
     </div>
 
     <p v-if="errorMessage" class="vault-password-picker__error" role="alert">
@@ -415,8 +459,13 @@ function errorText(error: unknown) {
     <UiDialog
       v-if="unlockDialogOpen"
       title="解锁密码库"
-      :description="`输入登录密码后，才能读取并选择密码库中的${label}。`"
+      :description="
+        autoSelect && matchOnly
+          ? '输入密码库访问密码后，将自动匹配并填充当前网站。'
+          : `输入登录密码后，才能读取并选择密码库中的${label}。`
+      "
       height="auto"
+      :stacking="stacking"
       @close="closeUnlockDialog"
     >
       <form
@@ -431,7 +480,11 @@ function errorText(error: unknown) {
           size="lg"
           maxlength="1024"
           autocomplete="current-password"
-          placeholder="输入登录密码"
+          :placeholder="
+            autoSelect && matchOnly
+              ? '输入密码库访问密码'
+              : '输入登录密码'
+          "
           aria-label="密码库解锁密码"
         />
         <p
@@ -468,7 +521,10 @@ function errorText(error: unknown) {
       v-if="addEntryOpen"
       :categories="categories"
       :default-category="defaultCategory"
+      :default-name="defaultEntryName"
+      :default-url="preferredUrl"
       :saving="savingEntry"
+      :stacking="stacking"
       @close="addEntryOpen = false"
       @save="saveEntry"
     />

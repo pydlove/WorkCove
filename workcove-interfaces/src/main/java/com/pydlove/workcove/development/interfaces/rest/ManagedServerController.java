@@ -116,6 +116,19 @@ public class ManagedServerController {
         return new OpenManagedServerResponse(tool, result.passwordCopied());
     }
 
+    @PostMapping("/{id}/inventory")
+    public ManagedServerResponse probeInventory(
+            @RequestHeader(value = "X-WorkCove-Action", required = false) String action,
+            @PathVariable long id,
+            @RequestParam String workspaceId,
+            HttpServletRequest servletRequest) {
+        validateAction(action);
+        return ManagedServerResponse.from(serverService.probeInventory(
+                currentUserId(servletRequest),
+                workspaceId,
+                id));
+    }
+
     @PostMapping("/{id}/copy")
     public ManagedServerResponse copyToWorkspace(
             @RequestHeader(value = "X-WorkCove-Action", required = false) String action,

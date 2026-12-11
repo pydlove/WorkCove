@@ -9,7 +9,9 @@ import type {
   CodexSession,
   CodexTask,
   CodexTaskAttachment,
+  ZentaoAutomationCaseContext,
 } from '@/types/codex'
+import type { ZentaoPlanTaskContext } from '@/types/zentaoPlan'
 import { DEFAULT_WORKSPACE_ID } from '@/types/workspace'
 
 function newTask(
@@ -47,23 +49,32 @@ function newTask(
   }
 }
 
+interface CodexPrefillRequest {
+  workspaceId: string
+  cwd: string
+  prompt: string
+  nonce: number
+  userTaskId?: number
+  userTaskIds?: number[]
+  codeReviewId?: string
+  codeReviewMode?: 'initial' | 'repair'
+  codeReviewTitle?: string
+  displayPrompt?: string
+  sessionId?: string
+  autoSend?: boolean
+  accessMode?: 'workspace' | 'full'
+  noteId?: string
+  planTask?: ZentaoPlanTaskContext
+  automationCase?: ZentaoAutomationCaseContext
+}
+
 export const useCodexStore = defineStore('codex', {
   state: () => ({
     ownerEmail: '',
     sessions: [] as CodexSession[],
     activeSessionId: '',
-    prefillRequest: null as {
-      workspaceId: string
-      cwd: string
-      prompt: string
-      nonce: number
-      userTaskId?: number
-      userTaskIds?: number[]
-      codeReviewId?: string
-      codeReviewMode?: 'initial' | 'repair'
-      codeReviewTitle?: string
-      autoSend?: boolean
-    } | null,
+    prefillRequest: null as CodexPrefillRequest | null,
+    prefillRequests: [] as CodexPrefillRequest[],
   }),
   actions: {
     load(email: string) {
@@ -74,13 +85,15 @@ export const useCodexStore = defineStore('codex', {
         this.sessions = []
         this.activeSessionId = ''
         this.prefillRequest = null
+        this.prefillRequests = []
         return
       }
       if (this.ownerEmail === normalizedEmail) return
 
       this.ownerEmail = normalizedEmail
       this.sessions = loadLocalCodexSessions(normalizedEmail)
-      this.activeSessionId = this.sessions[0]?.id ?? ''
+      this.activeSessionId =
+        this.sessions.find((session) => !session.archived)?.id ?? ''
     },
     persist() {
       if (!this.ownerEmail) return
@@ -104,6 +117,8 @@ export const useCodexStore = defineStore('codex', {
         reasoningEffort: '',
         status: 'idle',
         unread: false,
+        archived: false,
+        archivedAt: null,
         createdAt: now,
         updatedAt: now,
         activeTaskId: '',
@@ -128,6 +143,25 @@ export const useCodexStore = defineStore('codex', {
       session.pinned = !session.pinned
       this.persist()
     },
+    archiveSession(id: string) {
+      const session = this.sessions.find((item) => item.id === id)
+      if (!session || session.status === 'running') return false
+      session.archived = true
+      session.archivedAt = new Date().toISOString()
+      session.pinned = false
+      session.unread = false
+      this.persist()
+      return true
+    },
+    unarchiveSession(id: string) {
+      const session = this.sessions.find((item) => item.id === id)
+      if (!session) return false
+      session.archived = false
+      session.archivedAt = null
+      session.updatedAt = new Date().toISOString()
+      this.persist()
+      return true
+    },
     clearActiveSession() {
       this.activeSessionId = ''
     },
@@ -141,10 +175,16 @@ export const useCodexStore = defineStore('codex', {
         codeReviewId?: string
         codeReviewMode?: 'initial' | 'repair'
         codeReviewTitle?: string
+        displayPrompt?: string
+        sessionId?: string
         autoSend?: boolean
+        accessMode?: 'workspace' | 'full'
+        noteId?: string
+        planTask?: ZentaoPlanTaskContext
+        automationCase?: ZentaoAutomationCaseContext
       } = {},
     ) {
-      this.prefillRequest = {
+      const request: CodexPrefillRequest = {
         workspaceId,
         cwd,
         prompt,
@@ -154,18 +194,43 @@ export const useCodexStore = defineStore('codex', {
         codeReviewId: options.codeReviewId,
         codeReviewMode: options.codeReviewMode,
         codeReviewTitle: options.codeReviewTitle,
+        displayPrompt: options.displayPrompt,
+        sessionId: options.sessionId,
         autoSend: options.autoSend,
+        accessMode: options.accessMode,
+        noteId: options.noteId,
+        planTask: options.planTask,
+        automationCase: options.automationCase,
+      }
+      if (this.prefillRequest) {
+        this.prefillRequests.push(request)
+      } else {
+        this.prefillRequest = request
       }
     },
     clearPrefillRequest() {
       this.prefillRequest = null
+    },
+    acknowledgePrefillRequest(nonce: number) {
+      if (this.prefillRequest?.nonce !== nonce) return
+      this.prefillRequest = this.prefillRequests.shift() ?? null
+    },
+    cancelCodeReviewPrefill(codeReviewId: string) {
+      if (!codeReviewId) return
+      if (this.prefillRequest?.codeReviewId === codeReviewId) {
+        this.prefillRequest = this.prefillRequests.shift() ?? null
+      }
+      this.prefillRequests = this.prefillRequests.filter(
+        (request) => request.codeReviewId !== codeReviewId,
+      )
     },
     removeSession(id: string) {
       this.sessions = this.sessions.filter(
         (session) => session.id !== id,
       )
       if (this.activeSessionId === id) {
-        this.activeSessionId = this.sessions[0]?.id ?? ''
+        this.activeSessionId =
+          this.sessions.find((session) => !session.archived)?.id ?? ''
       }
       this.persist()
     },

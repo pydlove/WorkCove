@@ -50,6 +50,17 @@ class CodexAttachmentServiceTest {
                         7L,
                         "workspace-b",
                         List.of(attachment.id())));
+        assertEquals(
+                attachment,
+                service.find(
+                        7L,
+                        "workspace-a",
+                        attachment.id()));
+        assertThrows(DomainException.class, () ->
+                service.find(
+                        8L,
+                        "workspace-a",
+                        attachment.id()));
     }
 
     @Test

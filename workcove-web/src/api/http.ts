@@ -97,6 +97,35 @@ export async function get<T>(path: string): Promise<T> {
   return (await response.json()) as T
 }
 
+export async function getText(
+  path: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<string> {
+  let response: Response
+  try {
+    response = await request(path, {}, timeoutMs)
+  } catch (error) {
+    if (!shouldRetryGet(error)) throw error
+    await new Promise((resolve) => {
+      globalThis.setTimeout(resolve, GET_RETRY_DELAY_MS)
+    })
+    response = await request(path, {}, timeoutMs)
+  }
+  return response.text()
+}
+
+export async function getBlob(
+  path: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<Blob> {
+  const response = await request(
+    path,
+    { headers: { Accept: 'image/*' } },
+    timeoutMs,
+  )
+  return response.blob()
+}
+
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
   return postJsonWithHeaders<T>(path, body)
 }
@@ -120,6 +149,27 @@ export async function postJsonWithHeaders<T>(
     timeoutMs,
   )
   return (await response.json()) as T
+}
+
+export async function postJsonArrayBufferWithHeaders(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<ArrayBuffer> {
+  const response = await request(
+    path,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify(body ?? {}),
+    },
+    timeoutMs,
+  )
+  return response.arrayBuffer()
 }
 
 export async function postFormWithHeaders(

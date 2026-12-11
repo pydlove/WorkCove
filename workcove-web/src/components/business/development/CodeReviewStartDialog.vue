@@ -273,7 +273,9 @@ function applyRangeMode(mode: ReviewRangeMode) {
 function isReviewBaseline(review: CodeReviewRecord | null | undefined) {
   return Boolean(
     review?.reviewedAt &&
-      !['reviewing', 'failed', 'repairing'].includes(review.status),
+      !['reviewing', 'failed', 'stopped', 'repairing'].includes(
+        review.status,
+      ),
   )
 }
 

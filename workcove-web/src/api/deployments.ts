@@ -1,13 +1,16 @@
-import { postJsonWithHeaders } from '@/api/http'
+import {
+  get as getJson,
+  postJsonWithHeaders,
+} from '@/api/http'
 import type {
   DeploymentConfig,
   DeploymentExecutionResponse,
 } from '@/types/deployment'
 
 const ACTION_HEADER = { 'X-WorkCove-Action': 'deploy-script' }
-const EXECUTION_TIMEOUT_MS = 11 * 60 * 1000
+const START_TIMEOUT_MS = 20_000
 
-export const executeDeploymentScript = (
+export const startDeploymentScript = (
   deployment: DeploymentConfig,
 ) =>
   postJsonWithHeaders<DeploymentExecutionResponse>(
@@ -20,5 +23,14 @@ export const executeDeploymentScript = (
       scriptContent: deployment.scriptContent,
     },
     ACTION_HEADER,
-    EXECUTION_TIMEOUT_MS,
+    START_TIMEOUT_MS,
+  )
+
+export const getDeploymentExecution = (
+  jobId: string,
+  workspaceId: string,
+) =>
+  getJson<DeploymentExecutionResponse>(
+    `/development/deployments/executions/${encodeURIComponent(jobId)}` +
+      `?workspaceId=${encodeURIComponent(workspaceId)}`,
   )

@@ -1,11 +1,12 @@
 package com.pydlove.workcove.development.interfaces.dto;
 
-import com.pydlove.workcove.development.domain.model.DeploymentExecutionResult;
+import com.pydlove.workcove.development.application.DeploymentJobService;
 import com.pydlove.workcove.development.domain.model.DeploymentExecutionStatus;
 
 import java.time.Instant;
 
 public record DeploymentExecutionResponse(
+        String jobId,
         DeploymentExecutionStatus status,
         Integer exitCode,
         String summary,
@@ -14,8 +15,9 @@ public record DeploymentExecutionResponse(
         Instant finishedAt) {
 
     public static DeploymentExecutionResponse from(
-            DeploymentExecutionResult result) {
+            DeploymentJobService.Snapshot result) {
         return new DeploymentExecutionResponse(
+                result.jobId(),
                 result.status(),
                 result.exitCode(),
                 result.summary(),

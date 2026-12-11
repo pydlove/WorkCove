@@ -26,6 +26,11 @@ public interface ZentaoGateway {
             String token,
             String projectId);
 
+    List<RemoteStory> listProjectStories(
+            String baseUrl,
+            String token,
+            String projectId);
+
     List<RemoteExecution> listProjectExecutions(
             String baseUrl,
             String token,
@@ -54,6 +59,27 @@ public interface ZentaoGateway {
             String baseUrl,
             String token,
             CreateTestTask createTestTask);
+
+    void linkBugs(
+            String baseUrl,
+            String token,
+            String username,
+            String password,
+            String remoteBuildId,
+            List<String> remoteBugIds);
+
+    void unlinkBugs(
+            String baseUrl,
+            String token,
+            String username,
+            String password,
+            String remoteBuildId,
+            List<String> remoteBugIds);
+
+    String bugStatus(
+            String baseUrl,
+            String token,
+            String remoteBugId);
 
     void resolveBug(
             String baseUrl,
@@ -92,6 +118,7 @@ public interface ZentaoGateway {
     MediaFile fetchMedia(
             String baseUrl,
             String token,
+            String remoteBugId,
             String source);
 
     record UploadFile(
@@ -133,7 +160,8 @@ public interface ZentaoGateway {
             String steps,
             String openedBy,
             String openedDate,
-            String assignedTo
+            String assignedTo,
+            String resolvedBy
     ) {
     }
 
@@ -147,7 +175,26 @@ public interface ZentaoGateway {
             String builder,
             String buildDate,
             String description,
-            String scmRevision
+            String scmRevision,
+            List<String> bugIds
+    ) {
+    }
+
+    record RemoteStory(
+            String id,
+            String projectId,
+            String productId,
+            String title,
+            String status,
+            String stage,
+            String priority,
+            String category,
+            String type,
+            String estimate,
+            String openedBy,
+            String openedDate,
+            String assignedTo,
+            String changedDate
     ) {
     }
 

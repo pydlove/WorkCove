@@ -1,6 +1,7 @@
 package com.pydlove.workcove.development.application.query;
 
 import com.pydlove.workcove.development.domain.model.ManagedServer;
+import com.pydlove.workcove.development.domain.model.ServerInventory;
 
 import java.time.Instant;
 
@@ -12,6 +13,7 @@ public record ManagedServerView(
         int port,
         String username,
         String hostKeyFingerprint,
+        ServerInventory inventory,
         Instant createdAt,
         Instant updatedAt) {
 
@@ -24,6 +26,7 @@ public record ManagedServerView(
                 server.getPort(),
                 server.getUsername(),
                 server.getHostKeyFingerprint(),
+                server.getInventory(),
                 server.getCreatedAt(),
                 server.getUpdatedAt());
     }

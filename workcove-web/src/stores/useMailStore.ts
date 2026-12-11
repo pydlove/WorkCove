@@ -2,15 +2,19 @@ import { defineStore } from 'pinia'
 
 import {
   deleteMailAccount,
+  deleteMail,
   createMailFolder,
+  getMailOperationStatus,
   getMailMessage,
   listMailAccounts,
+  listMailContacts,
   listMailFolders,
   listMailInbox,
   markAllMailRead,
   moveMail,
   replyMail,
   saveMailAccount,
+  saveMailContact,
   sendMail,
   setMailStarred,
   setMailReadState,
@@ -19,6 +23,8 @@ import {
 import type {
   MailAccount,
   MailAccountInput,
+  MailContact,
+  MailContactInput,
   MailFolder,
   MailMessageDetail,
   MailMessageSummary,
@@ -40,11 +46,21 @@ function detailPreview(
     : '无正文'
 }
 
+function detailHasContent(message: MailMessageDetail) {
+  return Boolean(message.content.trim()) || message.attachments.length > 0
+}
+
+function wait(milliseconds: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds))
+}
+
 export const useMailStore = defineStore('mail', {
   state: () => ({
     ownerEmail: '',
     workspaceId: '',
     accounts: [] as MailAccount[],
+    contacts: [] as MailContact[],
+    contactsAccountId: 0,
     activeAccountId: 0,
     folders: [] as MailFolder[],
     activeFolderPath: 'INBOX',
@@ -57,14 +73,17 @@ export const useMailStore = defineStore('mail', {
     loadingFolders: false,
     loadingInbox: false,
     loadingMessage: false,
+    loadingContacts: false,
     syncing: false,
     sending: false,
     error: '',
     messageError: '',
+    contactError: '',
     accountsSequence: 0,
     foldersSequence: 0,
     inboxSequence: 0,
     messageSequence: 0,
+    contactsSequence: 0,
   }),
   getters: {
     activeAccount(state) {
@@ -113,6 +132,8 @@ export const useMailStore = defineStore('mail', {
       this.workspaceId = workspaceId
       if (ownerChanged || workspaceChanged) {
         this.accounts = []
+        this.contacts = []
+        this.contactsAccountId = 0
         this.activeAccountId = 0
         this.folders = []
         this.activeFolderPath = 'INBOX'
@@ -124,6 +145,7 @@ export const useMailStore = defineStore('mail', {
         this.foldersSequence += 1
         this.inboxSequence += 1
         this.messageSequence += 1
+        this.contactsSequence += 1
         this.loadingAccounts = false
         this.loadingFolders = false
         this.loadingInbox = false
@@ -132,6 +154,7 @@ export const useMailStore = defineStore('mail', {
         this.sending = false
         this.error = ''
         this.messageError = ''
+        this.contactError = ''
       }
       await this.refreshAccounts()
     },
@@ -139,6 +162,8 @@ export const useMailStore = defineStore('mail', {
       this.ownerEmail = ''
       this.workspaceId = ''
       this.accounts = []
+      this.contacts = []
+      this.contactsAccountId = 0
       this.activeAccountId = 0
       this.folders = []
       this.activeFolderPath = 'INBOX'
@@ -150,14 +175,17 @@ export const useMailStore = defineStore('mail', {
       this.loadingFolders = false
       this.loadingInbox = false
       this.loadingMessage = false
+      this.loadingContacts = false
       this.syncing = false
       this.sending = false
       this.error = ''
       this.messageError = ''
+      this.contactError = ''
       this.accountsSequence += 1
       this.foldersSequence += 1
       this.inboxSequence += 1
       this.messageSequence += 1
+      this.contactsSequence += 1
     },
     async refreshAccounts() {
       const workspaceId = this.workspaceId
@@ -180,6 +208,9 @@ export const useMailStore = defineStore('mail', {
           )
         ) {
           this.activeAccountId = this.accounts[0]?.id ?? 0
+          this.contacts = []
+          this.contactsAccountId = 0
+          this.contactError = ''
           this.messages = []
           this.messagePage = 1
           this.messageTotal = 0
@@ -187,6 +218,10 @@ export const useMailStore = defineStore('mail', {
         }
         if (this.activeAccountId) {
           await this.refreshFolders()
+          await this.refreshContacts()
+        } else {
+          this.contacts = []
+          this.contactsAccountId = 0
         }
       } catch (error) {
         if (
@@ -206,9 +241,68 @@ export const useMailStore = defineStore('mail', {
         }
       }
     },
+    async refreshContacts() {
+      const workspaceId = this.workspaceId
+      const accountId = this.activeAccountId
+      if (!workspaceId || !accountId) return
+      const sequence = ++this.contactsSequence
+      this.loadingContacts = true
+      this.contactError = ''
+      try {
+        const contacts = await listMailContacts(
+          workspaceId,
+          accountId,
+        )
+        if (
+          sequence !== this.contactsSequence ||
+          this.workspaceId !== workspaceId ||
+          this.activeAccountId !== accountId
+        ) {
+          return
+        }
+        this.contacts = contacts
+        this.contactsAccountId = accountId
+      } catch (error) {
+        if (
+          sequence !== this.contactsSequence ||
+          this.workspaceId !== workspaceId ||
+          this.activeAccountId !== accountId
+        ) {
+          return
+        }
+        this.contactError =
+          error instanceof Error ? error.message : '无法读取通讯录'
+      } finally {
+        if (
+          sequence === this.contactsSequence &&
+          this.workspaceId === workspaceId &&
+          this.activeAccountId === accountId
+        ) {
+          this.loadingContacts = false
+        }
+      }
+    },
+    async saveContact(input: MailContactInput) {
+      const saved = await saveMailContact(input)
+      if (saved.accountId !== this.activeAccountId) return saved
+      const index = this.contacts.findIndex(
+        (contact) =>
+          contact.address.toLocaleLowerCase('en-US') ===
+          saved.address.toLocaleLowerCase('en-US'),
+      )
+      if (index >= 0) {
+        this.contacts.splice(index, 1, saved)
+      } else {
+        this.contacts.unshift(saved)
+      }
+      return saved
+    },
     async selectAccount(accountId: number) {
       if (accountId === this.activeAccountId) return
       this.activeAccountId = accountId
+      this.contacts = []
+      this.contactsAccountId = 0
+      this.contactError = ''
       this.folders = []
       this.activeFolderPath = 'INBOX'
       this.messages = []
@@ -218,9 +312,11 @@ export const useMailStore = defineStore('mail', {
       this.messageError = ''
       this.loadingInbox = false
       this.loadingMessage = false
+      this.loadingContacts = false
       this.syncing = false
       this.sending = false
       await this.refreshFolders()
+      await this.refreshContacts()
     },
     async refreshFolders() {
       const workspaceId = this.workspaceId
@@ -289,7 +385,7 @@ export const useMailStore = defineStore('mail', {
         folder.totalCount > 0 &&
         this.messages.length === 0
       ) {
-        await this.syncCurrentFolder()
+        void this.syncCurrentFolder()
       }
     },
     async refreshInbox(page?: number) {
@@ -380,8 +476,26 @@ export const useMailStore = defineStore('mail', {
         ) {
           return result
         }
-        await this.refreshFolders()
-        return result
+        for (let attempt = 0; attempt < 80; attempt += 1) {
+          await wait(750)
+          const status = await getMailOperationStatus({
+            workspaceId,
+            accountId,
+            operationId: result.operationId,
+          })
+          if (status.status === 'FAILED') {
+            this.error = status.error || '邮件同步失败'
+            await this.refreshFolders()
+            return null
+          }
+          if (status.status === 'SUCCEEDED') {
+            await this.refreshFolders()
+            await this.refreshContacts()
+            return result
+          }
+        }
+        this.error = '邮件同步任务仍在后台执行，请稍后刷新'
+        return null
       } catch (error) {
         const message =
           error instanceof Error ? error.message : '无法同步邮箱'
@@ -428,11 +542,33 @@ export const useMailStore = defineStore('mail', {
       const workspaceId = this.workspaceId
       const accountId = this.activeAccountId
       if (!accountId || !workspaceId) return null
+      const summary = this.messages.find(
+        (message) =>
+          message.uid === uid &&
+          message.folderPath === folderPath,
+      )
+      if (summary) {
+        this.activeMessage = {
+          folderPath,
+          uid,
+          messageId: summary.messageId,
+          fromName: summary.fromName,
+          fromAddress: summary.fromAddress,
+          to: [],
+          cc: [],
+          subject: summary.subject,
+          receivedAt: summary.receivedAt,
+          content: '',
+          html: false,
+          starred: summary.starred,
+          attachments: [],
+        }
+      }
       const sequence = ++this.messageSequence
       this.loadingMessage = true
       this.messageError = ''
       try {
-        const message = await getMailMessage({
+        let message = await getMailMessage({
           workspaceId,
           accountId,
           folder: folderPath,
@@ -446,11 +582,44 @@ export const useMailStore = defineStore('mail', {
           return null
         }
         this.activeMessage = message
+        for (
+          let attempt = 0;
+          !detailHasContent(message) && attempt < 30;
+          attempt += 1
+        ) {
+          await wait(900)
+          if (
+            sequence !== this.messageSequence ||
+            this.workspaceId !== workspaceId ||
+            this.activeAccountId !== accountId
+          ) {
+            return null
+          }
+          message = await getMailMessage({
+            workspaceId,
+            accountId,
+            folder: folderPath,
+            uid,
+          })
+          if (detailHasContent(message)) {
+            break
+          }
+        }
+        if (!detailHasContent(message)) {
+          this.messageError = '邮件正文仍在后台同步，请稍后再试'
+          return null
+        }
+        if (summary?.unread) {
+          void this.setReadState(uid, folderPath, true).catch(() => {
+            // Reading the message should still succeed if the flag update fails.
+          })
+        }
+        this.activeMessage = message
+        void this.refreshContacts()
         this.messages = this.messages.map((item) =>
           item.uid === uid && item.folderPath === folderPath
             ? {
                 ...item,
-                unread: false,
                 preview:
                   item.preview ||
                   detailPreview(
@@ -481,6 +650,40 @@ export const useMailStore = defineStore('mail', {
           this.loadingMessage = false
         }
       }
+    },
+    async openSearchMessage(input: {
+      accountId: number
+      folderPath: string
+      uid: string
+    }) {
+      if (this.accounts.length === 0) {
+        await this.refreshAccounts()
+      }
+      if (
+        !this.accounts.some(
+          (account) => account.id === input.accountId,
+        )
+      ) {
+        throw new Error('邮件所属邮箱账号已不存在')
+      }
+      if (this.activeAccountId !== input.accountId) {
+        await this.selectAccount(input.accountId)
+      }
+      if (this.activeFolderPath !== input.folderPath) {
+        await this.selectFolder(input.folderPath)
+      } else if (this.messages.length === 0) {
+        await this.refreshInbox()
+      }
+      const message = await this.openMessage(
+        input.uid,
+        input.folderPath,
+      )
+      if (!message) {
+        throw new Error(
+          this.messageError || '无法打开搜索结果对应的邮件',
+        )
+      }
+      return message
     },
     async sendReply(body: string) {
       const workspaceId = this.workspaceId
@@ -534,27 +737,9 @@ export const useMailStore = defineStore('mail', {
         this.activeMessage = null
       }
       await this.refreshFolders()
+      await this.refreshContacts()
       if (this.workspaceId !== workspaceId) return account
-      const result = await this.syncCurrentFolder()
-      if (this.workspaceId !== workspaceId) return account
-      if (!result && this.error) {
-        const syncError = this.error
-        if (isNewAccount) {
-          await deleteMailAccount(account.id, workspaceId)
-          if (this.workspaceId !== workspaceId) {
-            throw new Error(syncError)
-          }
-          this.accounts = this.accounts.filter(
-            (item) => item.id !== account.id,
-          )
-          this.activeAccountId = this.accounts[0]?.id ?? 0
-          this.folders = []
-          this.messages = []
-          this.messageTotal = 0
-          if (this.activeAccountId) await this.refreshFolders()
-        }
-        throw new Error(syncError)
-      }
+      void this.syncCurrentFolder()
       return account
     },
     async removeAccount(accountId: number) {
@@ -567,11 +752,17 @@ export const useMailStore = defineStore('mail', {
       )
       if (this.activeAccountId === accountId) {
         this.activeAccountId = this.accounts[0]?.id ?? 0
+        this.contacts = []
+        this.contactsAccountId = 0
+        this.contactError = ''
         this.messages = []
         this.messagePage = 1
         this.messageTotal = 0
         this.activeMessage = null
-        if (this.activeAccountId) await this.refreshFolders()
+        if (this.activeAccountId) {
+          await this.refreshFolders()
+          await this.refreshContacts()
+        }
       }
     },
     async toggleStarred() {
@@ -586,19 +777,9 @@ export const useMailStore = defineStore('mail', {
       const workspaceId = this.workspaceId
       const accountId = this.activeAccountId
       if (!accountId || !workspaceId) return
-      await setMailStarred({
-        workspaceId,
-        accountId,
-        folder: message.folderPath,
-        uid: message.uid,
-        starred,
-      })
-      if (
-        this.workspaceId !== workspaceId ||
-        this.activeAccountId !== accountId
-      ) {
-        return
-      }
+      const inboxSequence = this.inboxSequence
+      const previousMessages = this.messages
+      const previousActiveMessage = this.activeMessage
       if (
         this.activeMessage?.uid === message.uid &&
         this.activeMessage.folderPath === message.folderPath
@@ -621,6 +802,25 @@ export const useMailStore = defineStore('mail', {
         )
       if (this.activeFolder?.role === 'FLAGGED' && !starred) {
         this.activeMessage = null
+      }
+      try {
+        await setMailStarred({
+          workspaceId,
+          accountId,
+          folder: message.folderPath,
+          uid: message.uid,
+          starred,
+        })
+      } catch (error) {
+        if (
+          this.workspaceId === workspaceId &&
+          this.activeAccountId === accountId &&
+          this.inboxSequence === inboxSequence
+        ) {
+          this.messages = previousMessages
+          this.activeMessage = previousActiveMessage
+        }
+        throw error
       }
     },
     async sendMessage(input: {
@@ -660,24 +860,53 @@ export const useMailStore = defineStore('mail', {
       if (!this.workspaceId || !this.activeAccountId) return
       const workspaceId = this.workspaceId
       const accountId = this.activeAccountId
-      await setMailReadState({
-        workspaceId,
-        accountId,
-        folder: folderPath,
-        uid,
-        seen,
-      })
-      if (
-        this.workspaceId !== workspaceId ||
-        this.activeAccountId !== accountId
-      ) {
-        return
-      }
+      const folderSequence = this.foldersSequence
+      const inboxSequence = this.inboxSequence
+      const previousMessages = this.messages
+      const previousFolders = this.folders
+      const current = this.messages.find(
+        (message) =>
+          message.uid === uid &&
+          message.folderPath === folderPath,
+      )
       this.messages = this.messages.map((message) =>
         message.uid === uid && message.folderPath === folderPath
           ? { ...message, unread: !seen }
           : message,
       )
+      if (current && current.unread !== !seen) {
+        this.folders = this.folders.map((folder) =>
+          folder.path === folderPath
+            ? {
+                ...folder,
+                unreadCount: Math.max(
+                  0,
+                  folder.unreadCount + (seen ? -1 : 1),
+                ),
+              }
+            : folder,
+        )
+      }
+      try {
+        await setMailReadState({
+          workspaceId,
+          accountId,
+          folder: folderPath,
+          uid,
+          seen,
+        })
+      } catch (error) {
+        if (
+          this.workspaceId === workspaceId &&
+          this.activeAccountId === accountId &&
+          this.foldersSequence === folderSequence &&
+          this.inboxSequence === inboxSequence
+        ) {
+          this.messages = previousMessages
+          this.folders = previousFolders
+        }
+        throw error
+      }
     },
     async markAllRead() {
       if (
@@ -690,50 +919,188 @@ export const useMailStore = defineStore('mail', {
       const workspaceId = this.workspaceId
       const accountId = this.activeAccountId
       const folderPath = this.activeFolderPath
-      await markAllMailRead({
-        workspaceId,
-        accountId,
-        folder: folderPath,
-      })
-      if (
-        this.workspaceId !== workspaceId ||
-        this.activeAccountId !== accountId ||
-        this.activeFolderPath !== folderPath
-      ) {
-        return
-      }
+      const folderSequence = this.foldersSequence
+      const inboxSequence = this.inboxSequence
+      const previousMessages = this.messages
+      const previousFolders = this.folders
       this.messages = this.messages.map((message) => ({
         ...message,
         unread: false,
       }))
+      this.folders = this.folders.map((folder) =>
+        folder.path === folderPath
+          ? { ...folder, unreadCount: 0 }
+          : folder,
+      )
+      try {
+        await markAllMailRead({
+          workspaceId,
+          accountId,
+          folder: folderPath,
+        })
+      } catch (error) {
+        if (
+          this.workspaceId === workspaceId &&
+          this.activeAccountId === accountId &&
+          this.activeFolderPath === folderPath &&
+          this.foldersSequence === folderSequence &&
+          this.inboxSequence === inboxSequence
+        ) {
+          this.messages = previousMessages
+          this.folders = previousFolders
+        }
+        throw error
+      }
     },
-    async moveMessage(message: MailMessageSummary, targetFolder: string) {
+    async moveMessage(
+      message: Pick<
+        MailMessageSummary,
+        'uid' | 'folderPath' | 'messageId' | 'unread'
+      >,
+      targetFolder: string,
+    ) {
       const workspaceId = this.workspaceId
       const accountId = this.activeAccountId
       if (!workspaceId || !accountId) return
-      await moveMail({
-        workspaceId,
-        accountId,
-        folder: message.folderPath,
-        uid: message.uid,
-        targetFolder,
-      })
-      if (
-        this.workspaceId !== workspaceId ||
-        this.activeAccountId !== accountId
-      ) {
-        return
-      }
+      const folderSequence = this.foldersSequence
+      const inboxSequence = this.inboxSequence
+      const previousMessages = this.messages
+      const previousMessageTotal = this.messageTotal
+      const previousFolders = this.folders
+      const previousActiveMessage = this.activeMessage
       this.messages = this.messages.filter(
         (item) =>
           item.uid !== message.uid ||
           item.folderPath !== message.folderPath,
       )
+      this.messageTotal = Math.max(0, this.messageTotal - 1)
+      this.folders = this.folders.map((folder) => {
+        if (folder.path === message.folderPath) {
+          return {
+            ...folder,
+            totalCount: Math.max(0, folder.totalCount - 1),
+            unreadCount: Math.max(
+              0,
+              folder.unreadCount - (message.unread ? 1 : 0),
+            ),
+          }
+        }
+        if (folder.path === targetFolder) {
+          return {
+            ...folder,
+            totalCount: folder.totalCount + 1,
+            unreadCount:
+              folder.unreadCount + (message.unread ? 1 : 0),
+          }
+        }
+        return folder
+      })
       if (
         this.activeMessage?.uid === message.uid &&
         this.activeMessage.folderPath === message.folderPath
       ) {
         this.activeMessage = null
+      }
+      try {
+        await moveMail({
+          workspaceId,
+          accountId,
+          folder: message.folderPath,
+          uid: message.uid,
+          messageId: message.messageId,
+          targetFolder,
+        })
+      } catch (error) {
+        if (
+          this.workspaceId === workspaceId &&
+          this.activeAccountId === accountId &&
+          this.foldersSequence === folderSequence &&
+          this.inboxSequence === inboxSequence
+        ) {
+          this.messages = previousMessages
+          this.messageTotal = previousMessageTotal
+          this.folders = previousFolders
+          this.activeMessage = previousActiveMessage
+        }
+        throw error
+      }
+    },
+    async deleteMessage(
+      message: Pick<
+        MailMessageSummary,
+        'uid' | 'folderPath' | 'messageId' | 'unread'
+      >,
+    ) {
+      const workspaceId = this.workspaceId
+      const accountId = this.activeAccountId
+      if (!workspaceId || !accountId) {
+        throw new Error('请先选择邮箱账号')
+      }
+      const inboxSequence = this.inboxSequence
+      const foldersSequence = this.foldersSequence
+      const previousMessages = this.messages
+      const previousMessageTotal = this.messageTotal
+      const previousFolders = this.folders
+      const previousActiveMessage = this.activeMessage
+
+      this.messages = this.messages.filter(
+        (item) =>
+          item.uid !== message.uid ||
+          item.folderPath !== message.folderPath,
+      )
+      this.messageTotal = Math.max(0, this.messageTotal - 1)
+      const trashPath = this.folders.find(
+        (folder) => folder.role === 'TRASH',
+      )?.path
+      this.folders = this.folders.map((folder) => {
+        if (folder.path === message.folderPath) {
+          return {
+            ...folder,
+            totalCount: Math.max(0, folder.totalCount - 1),
+            unreadCount: Math.max(
+              0,
+              folder.unreadCount - (message.unread ? 1 : 0),
+            ),
+          }
+        }
+        if (folder.path === trashPath) {
+          return {
+            ...folder,
+            totalCount: folder.totalCount + 1,
+            unreadCount:
+              folder.unreadCount + (message.unread ? 1 : 0),
+          }
+        }
+        return folder
+      })
+      if (
+        this.activeMessage?.uid === message.uid &&
+        this.activeMessage.folderPath === message.folderPath
+      ) {
+        this.activeMessage = null
+      }
+
+      try {
+        await deleteMail({
+          workspaceId,
+          accountId,
+          folder: message.folderPath,
+          uid: message.uid,
+          messageId: message.messageId,
+        })
+      } catch (error) {
+        if (
+          this.workspaceId === workspaceId &&
+          this.activeAccountId === accountId &&
+          this.inboxSequence === inboxSequence &&
+          this.foldersSequence === foldersSequence
+        ) {
+          this.messages = previousMessages
+          this.messageTotal = previousMessageTotal
+          this.folders = previousFolders
+          this.activeMessage = previousActiveMessage
+        }
+        throw error
       }
     },
     async createFolder(name: string) {
@@ -753,10 +1120,10 @@ export const useMailStore = defineStore('mail', {
       ) {
         return folder
       }
-      await this.syncCurrentFolder()
-      if (this.folders.some((item) => item.path === folder.path)) {
-        await this.selectFolder(folder.path)
+      if (!this.folders.some((item) => item.path === folder.path)) {
+        this.folders = [...this.folders, folder]
       }
+      await this.selectFolder(folder.path)
       return folder
     },
   },

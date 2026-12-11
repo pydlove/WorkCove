@@ -15,6 +15,13 @@ public class ManagedServerData {
     private String hostKeyAlgorithm;
     private String hostKeyFingerprint;
     private String hostKeyPublicKey;
+    private String inventoryOperatingSystem;
+    private String inventoryArchitecture;
+    private String inventoryCpuModel;
+    private Integer inventoryCpuCores;
+    private Long inventoryMemoryBytes;
+    private Long inventoryDiskBytes;
+    private Instant inventoryProbedAt;
     private Instant createdAt;
     private Instant updatedAt;
 
@@ -104,6 +111,62 @@ public class ManagedServerData {
 
     public void setHostKeyPublicKey(String hostKeyPublicKey) {
         this.hostKeyPublicKey = hostKeyPublicKey;
+    }
+
+    public String getInventoryOperatingSystem() {
+        return inventoryOperatingSystem;
+    }
+
+    public void setInventoryOperatingSystem(String value) {
+        this.inventoryOperatingSystem = value;
+    }
+
+    public String getInventoryCpuModel() {
+        return inventoryCpuModel;
+    }
+
+    public String getInventoryArchitecture() {
+        return inventoryArchitecture;
+    }
+
+    public void setInventoryArchitecture(String value) {
+        this.inventoryArchitecture = value;
+    }
+
+    public void setInventoryCpuModel(String value) {
+        this.inventoryCpuModel = value;
+    }
+
+    public Integer getInventoryCpuCores() {
+        return inventoryCpuCores;
+    }
+
+    public void setInventoryCpuCores(Integer value) {
+        this.inventoryCpuCores = value;
+    }
+
+    public Long getInventoryMemoryBytes() {
+        return inventoryMemoryBytes;
+    }
+
+    public void setInventoryMemoryBytes(Long value) {
+        this.inventoryMemoryBytes = value;
+    }
+
+    public Long getInventoryDiskBytes() {
+        return inventoryDiskBytes;
+    }
+
+    public void setInventoryDiskBytes(Long value) {
+        this.inventoryDiskBytes = value;
+    }
+
+    public Instant getInventoryProbedAt() {
+        return inventoryProbedAt;
+    }
+
+    public void setInventoryProbedAt(Instant value) {
+        this.inventoryProbedAt = value;
     }
 
     public Instant getCreatedAt() {

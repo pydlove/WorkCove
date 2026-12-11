@@ -72,6 +72,19 @@ MySQL schema：`workcove`
   - `test_environment`
 - `V18__zentao_bug_confirmed.sql`
   - `zentao_bug.confirmed`
+- `V24__jenkins_connections.sql`
+  - `jenkins_connection`
+- `V25__jenkins_project_filter.sql`
+  - `jenkins_connection.project_filter`
+- `V27__jenkins_view_scope.sql`
+  - `jenkins_connection.view_name`
+- `V34__managed_server_architecture.sql`
+  - `managed_server.inventory_architecture`
+- `V35__transfer_test_foundation.sql`
+  - `transfer_test_config`
+  - `transfer_test_run`
+- `V37__transfer_test_admin_old_password.sql`
+  - `transfer_test_config.admin_old_password_ciphertext`
 
 结构只通过 Flyway 演进。已执行的 `V` 脚本不修改，只能追加新版本。
 
@@ -135,6 +148,14 @@ workcove-web/src/
 - 邮箱账号按用户和工作空间隔离，密码使用 AES-GCM 加密；账号列表只返回连接参数和“是否已有密码”，不回传密码或密文。
 - 邮件 HTML 在浏览器端经过白名单清理后，使用无脚本、无表单、无同源权限的沙箱 iframe 渲染；保留邮件自身表格、样式和远程图片，图片与链接使用 `no-referrer`，链接只在新窗口打开，避免邮件内容破坏工作台布局。
 - Git 仓库状态通过 `GitRepositoryGateway` 读取；分支、提交历史和工作区操作统一走受控命令白名单，不接受任意 shell 或任意 Git 参数。状态命令最长 8 秒，Fetch、Pull、Push 等网络操作最长 120 秒，输出上限为 1MB。
+- Jenkins 连接按用户和工作空间保存在 `jenkins_connection`，密码或 API Token 使用
+  AES-GCM 加密。项目、动态参数、构建记录、排队和执行状态通过 Jenkins REST API
+  读取；构建触发只接受 Jenkins 项目已声明的参数，日志返回前会脱敏并限制长度。
+- 转测配置按禅道项目、用户和工作空间隔离，FTP、授权平台和设备管理员凭据使用
+  AES-GCM 加密。转测运行记录绑定禅道构建与测试服务器，先启动 Jenkins 打包，再按
+  Jenkins 构建日期从 FTP 选择完整安装包，排除 `_upgrade.tar.gz`。安装包上传到服务器
+  后执行包内 `deploy/install.sh`，安装成功停留在设备密码初始化阶段，后续授权、自动化
+  和报告继续使用同一转测运行记录。
 - Git 合并冲突由前端展示冲突文件，并可创建带仓库目录的 Codex 会话处理；Codex 不自动提交，继续合并和强制删除分支均需用户确认。
 - 代码评审通过 `GitRepositoryGateway.reviewContext` 计算 `merge-base`、提交范围和
   `numstat` 差异及变更文件清单，只接受受控分支引用和起始提交；不会修改工作区。

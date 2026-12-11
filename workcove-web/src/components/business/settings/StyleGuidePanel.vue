@@ -15,11 +15,14 @@ import UiFormField from '@/components/ui/UiFormField.vue'
 import UiInput from '@/components/ui/UiInput.vue'
 import UiSegmentedControl from '@/components/ui/UiSegmentedControl.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
+import SettingsCard from '@/components/ui/SettingsCard.vue'
+import SettingsRow from '@/components/ui/SettingsRow.vue'
 
 const sampleSegment = ref('regular')
 const sampleInput = ref('')
 const sampleSelect = ref('doing')
 const sampleCategory = ref('未分类')
+const sampleSettingEnabled = ref(true)
 
 const segmentItems = [
   { value: 'compact', label: '紧凑' },
@@ -52,9 +55,9 @@ const colors = [
     <header class="style-guide__header">
       <div>
         <h3 id="style-guide-title">{{ PRODUCT_NAME }}样式规范</h3>
-        <p>后续页面统一使用这里的颜色、字号、控件和窗口关系。</p>
+        <p>后续页面统一使用这里的颜色、字号、设置卡片、控件和窗口关系。</p>
       </div>
-      <span class="style-guide__version">v1.1</span>
+      <span class="style-guide__version">v1.2</span>
     </header>
 
     <div class="style-guide__sections">
@@ -157,6 +160,61 @@ const colors = [
               placeholder="13px 全局字体"
             />
           </UiFormField>
+        </div>
+      </section>
+
+      <section class="guide-section guide-section--wide">
+        <header>
+          <h4>设置卡片与设置行</h4>
+          <p>
+            设置页必须复用 SettingsCard 和 SettingsRow，不得在业务组件里复制卡片外壳、标题栏或设置行。
+          </p>
+        </header>
+        <div class="settings-card-samples">
+          <SettingsCard
+            title="通用设置"
+            description="统一的设置卡片示例"
+          >
+            <SettingsRow
+              title="颜色模式"
+              description="用于二至四个互斥选项。"
+            >
+              <UiSegmentedControl
+                v-model="sampleSegment"
+                :items="segmentItems"
+                aria-label="设置卡片颜色模式示例"
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="自动保存"
+              description="开关统一放在设置行右侧，整行可作为点击区域。"
+              as="label"
+            >
+              <input
+                v-model="sampleSettingEnabled"
+                data-settings-switch
+                type="checkbox"
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="默认项目状态"
+              description="表单控件使用统一宽度并与说明文字垂直对齐。"
+              control-width="form"
+            >
+              <UiSelect
+                v-model="sampleSelect"
+                :options="selectOptions"
+                aria-label="设置卡片默认项目状态示例"
+              />
+            </SettingsRow>
+          </SettingsCard>
+          <ul class="settings-card-rules">
+            <li>卡片：raised surface、10px 圆角、panel 阴影，不再额外加 1px 外框。</li>
+            <li>标题栏：surface-secondary 背景、13px 标题、底部发丝线。</li>
+            <li>设置行：默认 72px 高；宽屏左右排布，760px 以下自动上下堆叠。</li>
+            <li>控件宽度：自动宽度、320px 表单宽度、420px 宽控件三档。</li>
+            <li>行与行之间不再逐行画分隔线，由 16px 内边距形成视觉分组。</li>
+          </ul>
         </div>
       </section>
 
@@ -428,6 +486,31 @@ const colors = [
   font-size: var(--font-caption);
 }
 
+.settings-card-samples {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(220px, 1fr);
+  align-items: start;
+  gap: var(--space-5);
+  margin-top: var(--space-4);
+}
+
+.settings-card-rules {
+  display: flex;
+  padding: var(--space-3) var(--space-4);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+  background: var(--surface-secondary);
+  border-radius: var(--radius-control);
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-card-rules li {
+  padding-left: var(--space-3);
+}
+
 .navigation-sample {
   display: flex;
   padding: var(--space-2);
@@ -624,6 +707,10 @@ const colors = [
   }
 
   .select-samples {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-card-samples {
     grid-template-columns: 1fr;
   }
 }

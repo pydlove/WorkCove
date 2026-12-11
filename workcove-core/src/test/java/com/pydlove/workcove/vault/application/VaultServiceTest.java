@@ -138,11 +138,18 @@ class VaultServiceTest {
                         "生产数据库",
                         "root",
                         "secret-password",
-                        "https://db.example.com",
+                        List.of(
+                                "https://db.example.com",
+                                "https://db-test.example.com"),
                         "数据库",
                         "仅内网访问"));
 
         assertEquals("enc:secret-password", cipher.encrypted);
+        assertEquals(
+                List.of(
+                        "https://db.example.com",
+                        "https://db-test.example.com"),
+                saved.urls());
         assertEquals(
                 "secret-password",
                 service.revealPassword(
@@ -178,7 +185,7 @@ class VaultServiceTest {
                         "生产数据库",
                         "root",
                         "secret-password",
-                        "https://db.example.com",
+                        List.of("https://db.example.com"),
                         "数据库",
                         "仅内网访问"));
         VaultService.VaultCategoryView databaseCategory =
@@ -276,7 +283,7 @@ class VaultServiceTest {
                         "生产数据库",
                         "root",
                         "secret-password",
-                        "https://db.example.com",
+                        List.of("https://db.example.com"),
                         "数据库",
                         "仅内网访问"));
 
@@ -536,7 +543,7 @@ class VaultServiceTest {
                             entry.name(),
                             entry.username(),
                             entry.passwordCiphertext(),
-                            entry.url(),
+                            entry.urls(),
                             entry.category(),
                             entry.notes(),
                             entry.createdAt(),
@@ -578,7 +585,7 @@ class VaultServiceTest {
                             entry.name(),
                             entry.username(),
                             entry.passwordCiphertext(),
-                            entry.url(),
+                            entry.urls(),
                             category,
                             entry.notes(),
                             entry.createdAt(),
@@ -633,7 +640,7 @@ class VaultServiceTest {
                     entry.name(),
                     entry.username(),
                     entry.passwordCiphertext(),
-                    entry.url(),
+                    entry.urls(),
                     category,
                     entry.notes(),
                     entry.createdAt(),

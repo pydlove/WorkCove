@@ -14,6 +14,7 @@ import {
 } from '@lucide/vue'
 import {
   computed,
+  onBeforeUnmount,
   onMounted,
   ref,
   watch,
@@ -36,14 +37,21 @@ import { useAuthStore } from '@/stores/useAuthStore'
 import { useDeploymentStore } from '@/stores/useDeploymentStore'
 import { useManagedServerStore } from '@/stores/useManagedServerStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type {
   DeploymentConfig,
   DeploymentInput,
   DeploymentRun,
 } from '@/types/deployment'
+import { deploymentTriggerPaths } from '@/utils/deploymentScope'
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const session = useAuthStore()
@@ -58,9 +66,11 @@ const selectionMode = ref(false)
 const selectedDeploymentIds = ref<string[]>([])
 const batchTransferMode = ref<WorkspaceTransferMode | null>(null)
 const deleteTargets = ref<DeploymentConfig[]>([])
-const runningId = ref('')
+const startingId = ref('')
 const runTarget = ref<DeploymentConfig | null>(null)
 const runsTarget = ref<DeploymentConfig | null>(null)
+let runPollTimer: number | null = null
+let runPollInFlight = false
 
 const workspaceDeployments = computed(() =>
   deployments.deployments.filter(
@@ -73,11 +83,11 @@ const filteredDeployments = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase('zh-CN')
   return [...workspaceDeployments.value]
     .sort((left, right) =>
-      right.updatedAt.localeCompare(left.updatedAt),
+      right.createdAt.localeCompare(left.createdAt),
     )
     .filter((deployment) => {
       if (!query) return true
-      return `${deployment.name} ${deployment.serverName} ${deployment.remoteDirectory} ${deployment.scriptFilename}`
+      return `${deployment.name} ${deployment.serverName} ${deployment.scriptFilename}`
         .toLocaleLowerCase('zh-CN')
         .includes(query)
     })
@@ -104,6 +114,17 @@ const runsTargetItems = computed(() =>
 )
 
 watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    searchQuery.value = request.text
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
+)
+
+watch(
   () => session.email,
   (email) => {
     deployments.load(email)
@@ -122,7 +143,7 @@ watch(
     selectedDeploymentIds.value = []
     batchTransferMode.value = null
     deleteTargets.value = []
-    runningId.value = ''
+    startingId.value = ''
     runsTarget.value = null
     runTarget.value = null
     void loadServers(true)
@@ -131,6 +152,11 @@ watch(
 
 onMounted(() => {
   void loadServers(true)
+  scheduleRunPoll(0)
+})
+
+onBeforeUnmount(() => {
+  clearRunPoll()
 })
 
 async function loadServers(force = false) {
@@ -164,9 +190,81 @@ function serverOf(deployment: DeploymentConfig) {
 
 function statusLabel(run: DeploymentRun | null) {
   if (!run) return '未部署'
+  if (run.status === 'RUNNING') return '执行中'
   if (run.status === 'SUCCESS') return '成功'
   if (run.status === 'TIMEOUT') return '超时'
   return '失败'
+}
+
+function activeRun(deployment: DeploymentConfig) {
+  const run = latestRun(deployment)
+  return run?.status === 'RUNNING' ? run : null
+}
+
+function clearRunPoll() {
+  if (runPollTimer !== null) {
+    window.clearTimeout(runPollTimer)
+    runPollTimer = null
+  }
+}
+
+function scheduleRunPoll(delay = 1200) {
+  clearRunPoll()
+  const hasRunning = workspaceRuns.value.some(
+    (run) => run.status === 'RUNNING',
+  )
+  if (!hasRunning) return
+  runPollTimer = window.setTimeout(() => {
+    void pollRunningDeployments()
+  }, delay)
+}
+
+async function pollRunningDeployments() {
+  runPollTimer = null
+  if (runPollInFlight) {
+    scheduleRunPoll()
+    return
+  }
+  const running = workspaceRuns.value.filter(
+    (run) => run.status === 'RUNNING',
+  )
+  if (running.length === 0) return
+
+  runPollInFlight = true
+  await Promise.allSettled(
+    running.map(async (run) => {
+      try {
+        const updated = await deployments.refreshDeploymentRun(run.id)
+        if (updated && updated.status !== 'RUNNING') {
+          emit(
+            'notify',
+            updated.status === 'SUCCESS'
+              ? `部署「${updated.deploymentName}」执行成功`
+              : `部署「${updated.deploymentName}」执行${
+                  updated.status === 'TIMEOUT' ? '超时' : '失败'
+                }：${updated.summary}`,
+          )
+        }
+      } catch {
+        // Transient polling failures retry automatically.
+      }
+    }),
+  )
+  runPollInFlight = false
+  scheduleRunPoll()
+}
+
+watch(
+  () =>
+    workspaceRuns.value
+      .filter((run) => run.status === 'RUNNING')
+      .map((run) => run.id)
+      .join('|'),
+  () => scheduleRunPoll(),
+)
+
+function isLocalBuildDeployment(deployment: DeploymentConfig) {
+  return deployment.scriptContent.includes('# WORKCOVE_LOCAL_DEPLOY=1')
 }
 
 function formatRunTime(value: string) {
@@ -213,35 +311,52 @@ function removeDeployment(id: string) {
 }
 
 async function runDeployment(deployment: DeploymentConfig) {
-  if (runningId.value) return
+  if (startingId.value) return
+  if (!isLocalBuildDeployment(deployment)) {
+    emit('notify', '该脚本未固定发布目录，请编辑并更换新版脚本')
+    editDeployment(deployment)
+    return
+  }
   if (!serverOf(deployment)) {
     emit('notify', '请先编辑部署并选择当前工作空间中的服务器')
     editDeployment(deployment)
     return
   }
 
-  runningId.value = deployment.id
+  startingId.value = deployment.id
   try {
-    const run = await deployments.executeDeployment(deployment.id)
+    const run = await deployments.startDeployment(deployment.id)
     runsTarget.value = deployment
-    emit(
-      'notify',
-      run.status === 'SUCCESS'
-        ? `部署「${deployment.name}」执行成功`
-        : `部署「${deployment.name}」执行${run.status === 'TIMEOUT' ? '超时' : '失败'}：${run.summary}`,
-    )
+    if (run.status === 'RUNNING') {
+      emit('notify', `部署「${deployment.name}」已提交到后台执行`)
+      scheduleRunPoll(0)
+    } else {
+      emit(
+        'notify',
+        `部署「${deployment.name}」提交失败：${run.summary}`,
+      )
+    }
   } catch (error) {
     emit(
       'notify',
       error instanceof Error ? error.message : '部署执行失败',
     )
   } finally {
-    runningId.value = ''
+    startingId.value = ''
   }
 }
 
 function requestRunDeployment(deployment: DeploymentConfig) {
-  if (runningId.value) return
+  if (activeRun(deployment)) {
+    runsTarget.value = deployment
+    return
+  }
+  if (startingId.value) return
+  if (!isLocalBuildDeployment(deployment)) {
+    emit('notify', '该脚本未固定发布目录，请编辑并更换新版脚本')
+    editDeployment(deployment)
+    return
+  }
   if (!serverOf(deployment)) {
     emit('notify', '请先编辑部署并选择当前工作空间中的服务器')
     editDeployment(deployment)
@@ -395,7 +510,7 @@ function handleDeploymentBatchTransfer(
       <UiSearchInput
         v-model="searchQuery"
         label="搜索部署"
-        placeholder="搜索名称、服务器、目录或脚本"
+        placeholder="搜索名称、服务器或脚本"
       />
       <UiButton @click="toggleSelectionMode">
         <ListChecks :size="14" />
@@ -459,80 +574,104 @@ function handleDeploymentBatchTransfer(
                     : '需要重新选择服务器'
                 }}
               </span>
-              <span :title="deployment.remoteDirectory">
-                {{ deployment.remoteDirectory }}
+              <span
+                v-if="deploymentTriggerPaths(deployment).length > 0"
+                :title="deploymentTriggerPaths(deployment).join('、')"
+              >
+                <FileCode2 :size="11" />
+                {{ deploymentTriggerPaths(deployment)[0] }}
+                <template
+                  v-if="deploymentTriggerPaths(deployment).length > 1"
+                >
+                  +{{ deploymentTriggerPaths(deployment).length - 1 }}
+                </template>
               </span>
             </span>
           </span>
         </div>
 
-        <div class="deployment-row__latest">
-          <span
-            v-if="latestRun(deployment)"
-            class="deployment-status"
-            :class="`deployment-status--${latestRun(deployment)?.status.toLowerCase()}`"
-          >
-            {{ statusLabel(latestRun(deployment)) }}
-          </span>
-          <span v-else class="deployment-status">未部署</span>
-          <small v-if="latestRun(deployment)">
-            {{ formatRunTime(latestRun(deployment)!.startedAt) }}
-          </small>
-        </div>
+        <div class="deployment-row__side">
+          <div class="deployment-row__latest">
+            <span
+              v-if="latestRun(deployment)"
+              class="deployment-status"
+              :class="`deployment-status--${latestRun(deployment)?.status.toLowerCase()}`"
+            >
+              {{ statusLabel(latestRun(deployment)) }}
+            </span>
+            <span v-else class="deployment-status">未部署</span>
+            <small v-if="latestRun(deployment)">
+              {{ formatRunTime(latestRun(deployment)!.startedAt) }}
+            </small>
+          </div>
 
-        <button
-          class="deployment-row__run"
-          type="button"
-          :disabled="runningId !== '' || !serverOf(deployment)"
-          :title="
-            serverOf(deployment)
-              ? `运行 ${deployment.name}`
-              : '请先选择服务器'
-          "
-          @click="requestRunDeployment(deployment)"
-        >
-          <UiFidgetSpinner
-            v-if="runningId === deployment.id"
-            :size="13"
-          />
-          <Play v-else :size="13" />
-          {{ runningId === deployment.id ? '执行中' : '运行' }}
-        </button>
+          <button
+            class="deployment-row__run"
+            type="button"
+            :disabled="
+              startingId === deployment.id || !serverOf(deployment)
+            "
+            :title="
+              activeRun(deployment)
+                ? `查看 ${deployment.name} 的实时日志`
+                : serverOf(deployment)
+                  ? `运行 ${deployment.name}`
+                  : '请先选择服务器'
+            "
+            @click="requestRunDeployment(deployment)"
+          >
+            <UiFidgetSpinner
+              v-if="
+                startingId === deployment.id ||
+                Boolean(activeRun(deployment))
+              "
+              :size="13"
+            />
+            <Play v-else :size="13" />
+            {{
+              startingId === deployment.id
+                ? '提交中'
+                : activeRun(deployment)
+                  ? '日志'
+                  : '运行'
+            }}
+          </button>
 
-        <div class="deployment-row__actions">
-          <button
-            type="button"
-            :aria-label="`查看 ${deployment.name} 的执行记录`"
-            title="执行记录"
-            @click="runsTarget = deployment"
-          >
-            <ScrollText :size="14" />
-          </button>
-          <button
-            type="button"
-            :aria-label="`处理 ${deployment.name} 的工作空间`"
-            title="复制或移动到其他工作空间"
-            @click="transferDeployment = deployment"
-          >
-            <ArrowRightLeft :size="14" />
-          </button>
-          <button
-            type="button"
-            :aria-label="`编辑 ${deployment.name}`"
-            title="编辑部署"
-            @click="editDeployment(deployment)"
-          >
-            <Pencil :size="14" />
-          </button>
-          <button
-            class="deployment-row__delete"
-            type="button"
-            :aria-label="`删除 ${deployment.name}`"
-            title="删除部署配置"
-            @click="requestDeleteDeployment(deployment)"
-          >
-            <Trash2 :size="14" />
-          </button>
+          <div class="deployment-row__actions">
+            <button
+              type="button"
+              :aria-label="`查看 ${deployment.name} 的执行记录`"
+              title="执行记录"
+              @click="runsTarget = deployment"
+            >
+              <ScrollText :size="14" />
+            </button>
+            <button
+              type="button"
+              :aria-label="`处理 ${deployment.name} 的工作空间`"
+              title="复制或移动到其他工作空间"
+              @click="transferDeployment = deployment"
+            >
+              <ArrowRightLeft :size="14" />
+            </button>
+            <button
+              type="button"
+              :aria-label="`编辑 ${deployment.name}`"
+              title="编辑部署"
+              @click="editDeployment(deployment)"
+            >
+              <Pencil :size="14" />
+            </button>
+            <button
+              class="deployment-row__delete"
+              type="button"
+              :aria-label="`删除 ${deployment.name}`"
+              title="删除部署配置"
+              @click="requestDeleteDeployment(deployment)"
+            >
+              <Trash2 :size="14" />
+            </button>
+          </div>
         </div>
       </article>
     </div>
@@ -589,11 +728,11 @@ function handleDeploymentBatchTransfer(
     <UiConfirmDialog
       v-if="runTarget"
       :title="`运行部署「${runTarget.name}」？`"
-      :description="`将在 ${serverOf(runTarget)?.username || ''}@${serverOf(runTarget)?.host || ''}:${serverOf(runTarget)?.port || ''} 的 ${runTarget.remoteDirectory} 目录执行脚本。`"
-      warning="脚本会立即在远端服务器执行，可能修改服务、配置或数据，请确认后继续。"
-      confirm-label="运行部署"
-      busy-label="正在执行…"
-      :busy="Boolean(runningId)"
+      :description="`将在本机编译打包，并使用 ${serverOf(runTarget)?.username || ''}@${serverOf(runTarget)?.host || ''}:${serverOf(runTarget)?.port || ''} 发布。`"
+      warning="任务提交后在后台执行，可能修改服务、配置或数据。执行期间可以关闭日志窗口，稍后从执行记录继续查看。"
+      confirm-label="后台运行"
+      busy-label="正在提交…"
+      :busy="Boolean(startingId)"
       @close="runTarget = null"
       @confirm="confirmRunDeployment"
     >
@@ -682,18 +821,16 @@ function handleDeploymentBatchTransfer(
 .deployment-row {
   display: grid;
   min-height: 82px;
-  grid-template-columns: minmax(0, 1fr) 82px 84px auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-4);
   padding: 0 var(--space-4);
   border-bottom: 1px solid var(--line-soft);
   transition: background var(--duration-fast) var(--ease-apple);
 }
 
 .deployment-row--selecting {
-  grid-template-columns:
-    18px minmax(0, 1fr) 82px 84px
-    auto;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
 }
 
 .deployment-row:last-child {
@@ -763,6 +900,7 @@ function handleDeploymentBatchTransfer(
 .deployment-row__meta > span {
   display: flex;
   min-width: 0;
+  max-width: 360px;
   align-items: center;
   gap: 4px;
   overflow: hidden;
@@ -770,20 +908,14 @@ function handleDeploymentBatchTransfer(
   white-space: nowrap;
 }
 
-.deployment-row__meta > span:first-child {
-  max-width: 260px;
-}
-
-.deployment-row__meta > span:last-child {
-  max-width: 260px;
-  font-family: var(--font-mono);
-}
-
 .deployment-row__latest {
   display: flex;
-  align-items: flex-end;
+  min-width: 72px;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .deployment-row__latest small {
@@ -799,6 +931,11 @@ function handleDeploymentBatchTransfer(
   font-weight: var(--weight-emphasis);
   background: var(--surface-inset);
   border-radius: var(--radius-badge);
+}
+
+.deployment-status--running {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .deployment-status--success {
@@ -818,7 +955,8 @@ function handleDeploymentBatchTransfer(
 
 .deployment-row__run {
   display: inline-flex;
-  height: 28px;
+  width: 76px;
+  height: 30px;
   align-items: center;
   justify-content: center;
   gap: 5px;
@@ -838,11 +976,21 @@ function handleDeploymentBatchTransfer(
   cursor: default;
 }
 
+.deployment-row__side {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
 .deployment-row__actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 1px;
+  gap: 2px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line-soft);
 }
 
 .deployment-row__actions button {
@@ -920,22 +1068,23 @@ function handleDeploymentBatchTransfer(
   }
 
   .deployment-row {
-    grid-template-columns: minmax(0, 1fr) 84px auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2);
     padding: 0 var(--space-3);
   }
 
   .deployment-row--selecting {
-    grid-template-columns: 18px minmax(0, 1fr) 84px auto;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+  }
+
+  .deployment-row__side {
+    gap: var(--space-2);
   }
 
   .deployment-row__latest {
     display: none;
   }
 
-  .deployment-row__meta > span:last-child {
-    display: none;
-  }
 }
 
 @media (max-width: 560px) {

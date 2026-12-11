@@ -43,6 +43,7 @@ import {
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useShortcutStore } from '@/stores/useShortcutStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
+import type { PageSearchRequest } from '@/types/pageSearch'
 import type {
   ApplicationShortcut,
   ShortcutInput,
@@ -50,6 +51,11 @@ import type {
 
 const emit = defineEmits<{
   notify: [message: string]
+  searchRequestHandled: [nonce: number]
+}>()
+
+const props = defineProps<{
+  searchRequest?: PageSearchRequest | null
 }>()
 
 const APPLICATION_STATUS_POLL_MS = 5000
@@ -103,6 +109,17 @@ const {
   pageItems: pagedApplications,
   setPage,
 } = usePagination(filteredApplications, () => searchQuery.value)
+
+watch(
+  () => props.searchRequest?.nonce,
+  () => {
+    const request = props.searchRequest
+    if (!request) return
+    searchQuery.value = request.text
+    emit('searchRequestHandled', request.nonce)
+  },
+  { immediate: true },
+)
 
 watch(
   () => session.email,

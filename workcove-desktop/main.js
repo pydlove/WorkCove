@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -23,7 +24,10 @@ const {
 } = require('./capability-set-update')
 const { getCcSwitchUsage } = require('./ccSwitchUsage')
 const {
+  credentialPageRequiresUserAction,
   fillCredentialsIntoContents,
+  readCredentialPageState,
+  waitForCredentialLogin,
 } = require('./credential-autofill')
 const releaseInfo = require('./release-info.json')
 const { RuntimeManager, releaseRank, sha256 } = require('./runtime-manager')
@@ -32,14 +36,22 @@ const {
   searchWorkDirectoryFiles,
 } = require('./workFileSearch')
 const {
+  browserTabIdsForCloseOthers,
+  browserTabIdsToRight,
+  isSameOriginNavigation,
   nextBrowserTabId,
   normalizeBrowserBounds,
+  normalizeBrowserFaviconUrl,
   normalizeBrowserStartUrl,
   normalizeHttpUrl,
+  orderedBrowserTabs,
 } = require('./embedded-browser')
 const {
   codexFileChangePatch,
 } = require('./codex-file-changes')
+const {
+  readApplicationIcon,
+} = require('./application-icon')
 const {
   startBrowserControlServer: startBrowserControlEndpoint,
 } = require('./browser-control-server')
@@ -86,8 +98,10 @@ const embeddedBrowserTabs = new Map()
 let embeddedBrowserActiveTabId = ''
 let embeddedBrowserBounds = null
 let embeddedBrowserVisible = false
+let embeddedBrowserVisibilityLocked = false
 let embeddedBrowserSessionConfigured = false
 let embeddedBrowserFullscreenRestore = null
+let automationBrowserTab = null
 let browserControlEndpoint = null
 let browserControlToken = ''
 let browserControlUrl = ''
@@ -96,6 +110,16 @@ let browserControlDescriptorPath = ''
 const embeddedBrowserDownloads = []
 const pendingCertificateDecisions = new Map()
 const pendingBrowserCredentialFills = new Map()
+const touchIdSecretCache = new Map()
+const TOUCH_ID_DEFAULT_UNLOCK_MINUTES = 60
+const TOUCH_ID_ALLOWED_UNLOCK_MINUTES = new Set([
+  5,
+  15,
+  30,
+  60,
+  120,
+  240,
+])
 
 function nativeTouchIdAvailable() {
   return (
@@ -151,6 +175,10 @@ function hasTouchIdSecret(accountKey) {
   )
 }
 
+function clearCachedTouchIdSecret(accountKey) {
+  touchIdSecretCache.delete(touchIdSecretKey(accountKey))
+}
+
 function storeTouchIdSecret(accountKey, secret) {
   if (!nativeTouchIdAvailable()) {
     throw new Error('当前系统不支持触控 ID')
@@ -168,23 +196,41 @@ function storeTouchIdSecret(accountKey, secret) {
     updatedAt: new Date().toISOString(),
   }
   writeTouchIdStore(store)
+  clearCachedTouchIdSecret(accountKey)
 }
 
-async function unlockTouchIdSecret(accountKey) {
+async function unlockTouchIdSecret(accountKey, unlockMinutes) {
   if (!nativeTouchIdAvailable()) {
     throw new Error('当前系统不支持触控 ID')
   }
+  const key = touchIdSecretKey(accountKey)
+  const cached = touchIdSecretCache.get(key)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.secret
+  }
+  touchIdSecretCache.delete(key)
   const entry =
-    readTouchIdStore().secrets[touchIdSecretKey(accountKey)]
+    readTouchIdStore().secrets[key]
   if (!entry?.cipher) {
     throw new Error('尚未启用触控 ID')
   }
   await systemPreferences.promptTouchID('解锁 WorkCove 密码库')
   try {
-    return safeStorage.decryptString(
+    const secret = safeStorage.decryptString(
       Buffer.from(entry.cipher, 'base64'),
     )
+    const minutes = TOUCH_ID_ALLOWED_UNLOCK_MINUTES.has(
+      Number(unlockMinutes),
+    )
+      ? Number(unlockMinutes)
+      : TOUCH_ID_DEFAULT_UNLOCK_MINUTES
+    touchIdSecretCache.set(key, {
+      secret,
+      expiresAt: Date.now() + minutes * 60_000,
+    })
+    return secret
   } catch {
+    touchIdSecretCache.delete(key)
     throw new Error('触控 ID 凭据已失效，请重新启用')
   }
 }
@@ -193,6 +239,11 @@ function clearTouchIdSecret(accountKey) {
   const store = readTouchIdStore()
   delete store.secrets[touchIdSecretKey(accountKey)]
   writeTouchIdStore(store)
+  clearCachedTouchIdSecret(accountKey)
+}
+
+function resetTouchIdSession(accountKey) {
+  clearCachedTouchIdSecret(accountKey)
 }
 
 function browserTrustStorePath() {
@@ -343,6 +394,50 @@ function uniqueDownloadPath(filename) {
   return candidate
 }
 
+function safeAttachmentFilename(filename) {
+  const parsed = path.parse(path.basename(String(filename || 'attachment')))
+  const name = parsed.name
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .slice(0, 160)
+  const extension = parsed.ext
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+    .slice(0, 32)
+  return `${name || 'attachment'}${extension}`
+}
+
+async function saveMailAttachmentFile(event, payload) {
+  assertMainRenderer(event)
+  const raw = payload?.data
+  let buffer
+  if (raw instanceof ArrayBuffer) {
+    buffer = Buffer.from(raw)
+  } else if (ArrayBuffer.isView(raw)) {
+    buffer = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+  } else {
+    return { canceled: false, path: '', error: '附件内容无效' }
+  }
+  if (buffer.length > 100 * 1024 * 1024) {
+    return { canceled: false, path: '', error: '附件超过 100MB，无法保存' }
+  }
+
+  const filename = safeAttachmentFilename(payload?.filename)
+  let target = uniqueDownloadPath(filename)
+  if (payload?.saveAs === true) {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '附件另存为',
+      defaultPath: target,
+      buttonLabel: '保存',
+    })
+    if (result.canceled || !result.filePath) {
+      return { canceled: true, path: '', error: '' }
+    }
+    target = result.filePath
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, buffer)
+  return { canceled: false, path: target, error: '' }
+}
+
 function configureEmbeddedBrowserSession() {
   if (embeddedBrowserSessionConfigured) return
   const browserSession = session.fromPartition(browserPartition())
@@ -405,11 +500,26 @@ function embeddedBrowserTabByContents(contents) {
   return null
 }
 
+function automationBrowserByContents(contents) {
+  return automationBrowserTab?.view.webContents === contents
+    ? automationBrowserTab
+    : null
+}
+
+function managedBrowserByContents(contents) {
+  return (
+    embeddedBrowserTabByContents(contents) ||
+    automationBrowserByContents(contents)
+  )
+}
+
 function embeddedBrowserTabState(tab) {
   const empty = {
     id: tab?.id ?? '',
     url: '',
     title: '',
+    pinned: Boolean(tab?.pinned),
+    faviconUrl: tab?.faviconUrl ?? '',
     loading: false,
     canGoBack: false,
     canGoForward: false,
@@ -421,10 +531,28 @@ function embeddedBrowserTabState(tab) {
     id: tab.id,
     url: contents.getURL(),
     title: contents.getTitle(),
+    pinned: Boolean(tab.pinned),
+    faviconUrl: tab.faviconUrl ?? '',
     loading: contents.isLoading(),
     canGoBack: contents.navigationHistory.canGoBack(),
     canGoForward: contents.navigationHistory.canGoForward(),
     error: tab.error,
+  }
+}
+
+function automationBrowserState() {
+  const tab =
+    automationBrowserTab &&
+    !automationBrowserTab.view.webContents.isDestroyed()
+      ? automationBrowserTab
+      : null
+  const current = embeddedBrowserTabState(tab)
+  return {
+    active: Boolean(tab),
+    ...current,
+    fullscreen: false,
+    tabs: tab ? [current] : [],
+    activeTabId: tab?.id ?? '',
   }
 }
 
@@ -437,9 +565,9 @@ function embeddedBrowserState(
     active,
     ...current,
     fullscreen: Boolean(mainWindow?.isFullScreen()),
-    tabs: [...embeddedBrowserTabs.values()].map(
-      (tab) => embeddedBrowserTabState(tab),
-    ),
+    tabs: orderedBrowserTabs(
+      [...embeddedBrowserTabs.values()],
+    ).map((tab) => embeddedBrowserTabState(tab)),
     activeTabId: activeTab?.id ?? '',
   }
 }
@@ -491,6 +619,7 @@ function createEmbeddedBrowserTab(rawUrl) {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      backgroundThrottling: false,
       spellcheck: true,
     },
   })
@@ -498,6 +627,8 @@ function createEmbeddedBrowserTab(rawUrl) {
     id: crypto.randomUUID(),
     view,
     error: '',
+    pinned: false,
+    faviconUrl: '',
   }
   embeddedBrowserTabs.set(tab.id, tab)
   view.setVisible(false)
@@ -505,6 +636,7 @@ function createEmbeddedBrowserTab(rawUrl) {
   mainWindow.contentView.addChildView(view)
 
   const contents = view.webContents
+  contents.setBackgroundThrottling?.(false)
   contents.setWindowOpenHandler(({ url }) => {
     try {
       createEmbeddedBrowserTab(url)
@@ -533,6 +665,7 @@ function createEmbeddedBrowserTab(rawUrl) {
       return
     }
     if (input.key === 'Escape') {
+      if (!embeddedBrowserVisible) return
       event.preventDefault()
       mainWindow?.webContents.send('browser:command', 'close')
     }
@@ -546,12 +679,23 @@ function createEmbeddedBrowserTab(rawUrl) {
   })
   contents.on('did-navigate', () => {
     setEmbeddedBrowserTabError(tab, '')
+    tab.faviconUrl = ''
     sendEmbeddedBrowserState()
   })
   contents.on('did-navigate-in-page', () => {
     sendEmbeddedBrowserState()
   })
   contents.on('page-title-updated', () => {
+    sendEmbeddedBrowserState()
+  })
+  contents.on('page-favicon-updated', (_event, favicons) => {
+    const faviconUrl = Array.isArray(favicons)
+      ? favicons
+          .map(normalizeBrowserFaviconUrl)
+          .find(Boolean) ?? ''
+      : ''
+    if (faviconUrl === tab.faviconUrl) return
+    tab.faviconUrl = faviconUrl
     sendEmbeddedBrowserState()
   })
   contents.on(
@@ -565,9 +709,25 @@ function createEmbeddedBrowserTab(rawUrl) {
       sendEmbeddedBrowserState()
     },
   )
-  contents.on('render-process-gone', () => {
+  contents.on('render-process-gone', (_event, details) => {
+    if (!embeddedBrowserTabs.has(tab.id)) return
     setEmbeddedBrowserTabError(tab, '网页渲染进程已退出')
     sendEmbeddedBrowserState()
+    if (
+      details?.reason === 'clean-exit' ||
+      contents.isDestroyed()
+    ) {
+      return
+    }
+    setTimeout(() => {
+      if (
+        !embeddedBrowserTabs.has(tab.id) ||
+        contents.isDestroyed()
+      ) {
+        return
+      }
+      contents.reload()
+    }, 500)
   })
 
   activateEmbeddedBrowserTab(tab.id)
@@ -580,6 +740,198 @@ function createEmbeddedBrowserTab(rawUrl) {
     sendEmbeddedBrowserState()
   })
   return tab.id
+}
+
+function ensureAutomationBrowserTab() {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    mainWindow.webContents.isDestroyed()
+  ) {
+    throw browserControlError('客户端窗口尚未就绪')
+  }
+  if (
+    automationBrowserTab &&
+    !automationBrowserTab.view.webContents.isDestroyed()
+  ) {
+    return automationBrowserTab
+  }
+
+  configureEmbeddedBrowserSession()
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: browserPartition(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      backgroundThrottling: false,
+      spellcheck: false,
+    },
+  })
+  const tab = {
+    id: `mcp-${crypto.randomUUID()}`,
+    view,
+    error: '',
+  }
+  // Keep Chromium rendering for screenshots without covering the workbench.
+  view.setBounds(automationBrowserOffscreenBounds())
+  view.setVisible(true)
+  mainWindow.contentView.addChildView(view)
+  automationBrowserTab = tab
+
+  const contents = view.webContents
+  contents.setAudioMuted(true)
+  contents.setBackgroundThrottling?.(false)
+  contents.setWindowOpenHandler(({ url }) => {
+    try {
+      void contents.loadURL(normalizeHttpUrl(url)).catch(() => undefined)
+    } catch {
+      // Keep invalid popup protocols blocked.
+    }
+    return { action: 'deny' }
+  })
+  contents.on('will-navigate', (event, url) => {
+    if (!isAllowedBrowserNavigation(event, url)) {
+      tab.error = '已阻止不安全的网址协议'
+    }
+  })
+  contents.on('will-redirect', (event, url) => {
+    if (!isAllowedBrowserNavigation(event, url)) {
+      tab.error = '已阻止不安全的网址跳转'
+    }
+  })
+  contents.on('did-start-loading', () => {
+    tab.error = ''
+  })
+  contents.on('did-navigate', () => {
+    tab.error = ''
+  })
+  contents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, _url, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return
+      tab.error =
+        errorDescription || `网页加载失败（${errorCode}）`
+    },
+  )
+  contents.on('render-process-gone', () => {
+    tab.error = 'MCP 后台网页渲染进程已退出'
+  })
+  return tab
+}
+
+function automationBrowserOffscreenBounds() {
+  const windowBounds =
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.getContentBounds()
+      : { width: 1440, height: 900 }
+  return {
+    x: -20_000,
+    y: -20_000,
+    width: Math.max(1024, windowBounds.width),
+    height: Math.max(720, windowBounds.height),
+  }
+}
+
+function positionAutomationBrowser(rawBounds) {
+  const tab = automationBrowserTab
+  if (!tab || tab.view.webContents.isDestroyed() || !mainWindow) {
+    return
+  }
+  const bounds = normalizeBrowserBounds(
+    rawBounds,
+    mainWindow.getContentBounds(),
+  )
+  tab.view.setBounds(bounds)
+  tab.view.setVisible(true)
+}
+
+async function hideAutomationBrowser() {
+  const tab = automationBrowserTab
+  if (!tab || tab.view.webContents.isDestroyed()) return
+  tab.view.setVisible(false)
+}
+
+function disposeAutomationBrowserTab(tab) {
+  try {
+    tab.view.setVisible(false)
+    mainWindow?.contentView.removeChildView(tab.view)
+    if (!tab.view.webContents.isDestroyed()) {
+      tab.view.webContents.close()
+    }
+  } catch {
+    // The view may already be gone during app shutdown.
+  }
+}
+
+function closeAutomationBrowser() {
+  for (const [requestId, pending] of pendingBrowserCredentialFills) {
+    if (pending.target !== 'automation') continue
+    clearTimeout(pending.timer)
+    pending.resolve({
+      cancelled: true,
+      message: 'MCP 后台浏览器已关闭，密码库填充已取消',
+    })
+    pendingBrowserCredentialFills.delete(requestId)
+  }
+  const tab = automationBrowserTab
+  automationBrowserTab = null
+  if (!tab) return
+  disposeAutomationBrowserTab(tab)
+}
+
+function refreshEmbeddedBrowserView(
+  tab = activeEmbeddedBrowserTab(),
+) {
+  if (
+    !tab ||
+    tab.view.webContents.isDestroyed() ||
+    !embeddedBrowserBounds
+  ) {
+    return false
+  }
+  const contents = tab.view.webContents
+  contents.setBackgroundThrottling?.(false)
+  tab.view.setBounds(embeddedBrowserBounds)
+  tab.view.setVisible(embeddedBrowserVisible)
+  if (!embeddedBrowserVisible) return true
+
+  contents.invalidate()
+  setTimeout(() => {
+    const current = embeddedBrowserTabs.get(tab.id)
+    const bounds = embeddedBrowserBounds
+    if (
+      current !== tab ||
+      embeddedBrowserActiveTabId !== tab.id ||
+      !embeddedBrowserVisible ||
+      !bounds ||
+      contents.isDestroyed()
+    ) {
+      return
+    }
+    tab.view.setBounds(bounds)
+    tab.view.setVisible(true)
+    contents.invalidate()
+  }, 80)
+  return true
+}
+
+function refreshVisibleEmbeddedBrowserSoon(delay = 60) {
+  if (!embeddedBrowserVisible) return
+  setTimeout(() => {
+    if (
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      mainWindow.isMinimized() ||
+      !mainWindow.isVisible() ||
+      !embeddedBrowserVisible
+    ) {
+      return
+    }
+    refreshEmbeddedBrowserView()
+  }, delay)
 }
 
 function activateEmbeddedBrowserTab(tabId) {
@@ -595,9 +947,11 @@ function activateEmbeddedBrowserTab(tabId) {
   if (embeddedBrowserBounds) {
     tab.view.setBounds(embeddedBrowserBounds)
   }
-  tab.view.setVisible(
-    embeddedBrowserVisible && Boolean(embeddedBrowserBounds),
-  )
+  if (embeddedBrowserVisible && embeddedBrowserBounds) {
+    refreshEmbeddedBrowserView(tab)
+  } else {
+    tab.view.setVisible(false)
+  }
   sendEmbeddedBrowserState()
   return ''
 }
@@ -610,16 +964,24 @@ function positionEmbeddedBrowser(rawBounds) {
     mainWindow.getContentBounds(),
   )
   embeddedBrowserBounds = bounds
+  if (embeddedBrowserVisibilityLocked) {
+    tab.view.setVisible(false)
+    return
+  }
   embeddedBrowserVisible = true
-  tab.view.setBounds(bounds)
-  tab.view.setVisible(true)
+  refreshEmbeddedBrowserView(tab)
 }
 
 function setEmbeddedBrowserVisible(visible) {
+  embeddedBrowserVisibilityLocked = !visible
   embeddedBrowserVisible = Boolean(visible)
-  activeEmbeddedBrowserTab()?.view.setVisible(
-    embeddedBrowserVisible && Boolean(embeddedBrowserBounds),
-  )
+  const tab = activeEmbeddedBrowserTab()
+  if (embeddedBrowserVisible) {
+    refreshEmbeddedBrowserView(tab)
+  } else {
+    tab?.view.setVisible(false)
+    mainWindow?.webContents.focus()
+  }
 }
 
 function toggleEmbeddedBrowserFullscreen() {
@@ -694,7 +1056,9 @@ function closeEmbeddedBrowserTab(tabId) {
   if (!tab) {
     return { closedAll: embeddedBrowserTabs.size === 0 }
   }
-  const ids = [...embeddedBrowserTabs.keys()]
+  const ids = orderedBrowserTabs(
+    [...embeddedBrowserTabs.values()],
+  ).map((item) => item.id)
   const closedActiveTab = embeddedBrowserActiveTabId === tab.id
   const nextTabId = closedActiveTab
     ? nextBrowserTabId(ids, tab.id)
@@ -718,20 +1082,150 @@ function closeEmbeddedBrowserTab(tabId) {
   return { closedAll: false }
 }
 
+function orderedEmbeddedBrowserTabs() {
+  return orderedBrowserTabs([...embeddedBrowserTabs.values()])
+}
+
+function setEmbeddedBrowserTabPinned(tabId, pinned) {
+  const tab = embeddedBrowserTabs.get(tabId)
+  if (!tab) {
+    throw new Error('浏览器标签页不存在')
+  }
+  tab.pinned = Boolean(pinned)
+  sendEmbeddedBrowserState()
+  return { pinned: tab.pinned }
+}
+
+function closeEmbeddedBrowserTabs(tabIds, preferredActiveTabId = '') {
+  const closingIds = new Set(
+    (Array.isArray(tabIds) ? tabIds : [])
+      .filter((tabId) =>
+        typeof tabId === 'string' &&
+        embeddedBrowserTabs.has(tabId)),
+  )
+  if (closingIds.size === 0) {
+    return { closedAll: false }
+  }
+  const orderedIds = orderedEmbeddedBrowserTabs()
+    .map((tab) => tab.id)
+  const activeClosed = closingIds.has(embeddedBrowserActiveTabId)
+  for (const tabId of closingIds) {
+    const tab = embeddedBrowserTabs.get(tabId)
+    if (!tab) continue
+    embeddedBrowserTabs.delete(tabId)
+    disposeEmbeddedBrowserTab(tab)
+  }
+  if (embeddedBrowserTabs.size === 0) {
+    closeEmbeddedBrowser()
+    return { closedAll: true }
+  }
+  if (activeClosed) {
+    const nextTabId =
+      preferredActiveTabId &&
+      embeddedBrowserTabs.has(preferredActiveTabId)
+        ? preferredActiveTabId
+        : orderedIds.find(
+            (tabId) =>
+              !closingIds.has(tabId) &&
+              embeddedBrowserTabs.has(tabId),
+          ) ?? embeddedBrowserTabs.keys().next().value
+    embeddedBrowserActiveTabId = ''
+    if (nextTabId) {
+      activateEmbeddedBrowserTab(nextTabId)
+      return { closedAll: false }
+    }
+  }
+  sendEmbeddedBrowserState()
+  return { closedAll: false }
+}
+
+function closeOtherEmbeddedBrowserTabs(tabId) {
+  const tabIds = browserTabIdsForCloseOthers(
+    [...embeddedBrowserTabs.values()],
+    tabId,
+  )
+  if (embeddedBrowserTabs.has(tabId)) {
+    activateEmbeddedBrowserTab(tabId)
+  }
+  return closeEmbeddedBrowserTabs(tabIds, tabId)
+}
+
+function closeEmbeddedBrowserTabsToRight(tabId) {
+  const tabIds = browserTabIdsToRight(
+    [...embeddedBrowserTabs.values()],
+    tabId,
+  )
+  return closeEmbeddedBrowserTabs(tabIds, tabId)
+}
+
+function showEmbeddedBrowserTabMenu(tabId) {
+  const tab = embeddedBrowserTabs.get(tabId)
+  if (!mainWindow || !tab || tab.view.webContents.isDestroyed()) {
+    return
+  }
+  const contents = tab.view.webContents
+  const currentUrl = contents.getURL()
+  const closeOthers = browserTabIdsForCloseOthers(
+    [...embeddedBrowserTabs.values()],
+    tab.id,
+  )
+  const closeRight = browserTabIdsToRight(
+    [...embeddedBrowserTabs.values()],
+    tab.id,
+  )
+  const menu = Menu.buildFromTemplate([
+    {
+      label: '重新加载',
+      click: () => {
+        if (!contents.isDestroyed()) contents.reload()
+      },
+    },
+    {
+      label: '复制',
+      enabled: Boolean(currentUrl && currentUrl !== 'about:blank'),
+      click: () => {
+        if (currentUrl) clipboard.writeText(currentUrl)
+      },
+    },
+    {
+      label: tab.pinned ? '取消固定' : '固定',
+      click: () => setEmbeddedBrowserTabPinned(tab.id, !tab.pinned),
+    },
+    { type: 'separator' },
+    {
+      label: '关闭',
+      click: () => closeEmbeddedBrowserTab(tab.id),
+    },
+    {
+      label: '关闭其他标签页',
+      enabled: closeOthers.length > 0,
+      click: () => closeOtherEmbeddedBrowserTabs(tab.id),
+    },
+    {
+      label: '关闭右侧标签页',
+      enabled: closeRight.length > 0,
+      click: () => closeEmbeddedBrowserTabsToRight(tab.id),
+    },
+  ])
+  menu.popup({ window: mainWindow })
+}
+
 function closeEmbeddedBrowser() {
-  for (const pending of pendingBrowserCredentialFills.values()) {
+  for (const [requestId, pending] of pendingBrowserCredentialFills) {
+    if (pending.target === 'automation') continue
     clearTimeout(pending.timer)
     pending.resolve({
       cancelled: true,
       message: '内置浏览器已关闭，密码库填充已取消',
     })
+    pendingBrowserCredentialFills.delete(requestId)
   }
-  pendingBrowserCredentialFills.clear()
   const tabs = [...embeddedBrowserTabs.values()]
   embeddedBrowserTabs.clear()
   embeddedBrowserActiveTabId = ''
   embeddedBrowserBounds = null
   embeddedBrowserVisible = false
+  embeddedBrowserVisibilityLocked = false
   if (
     mainWindow &&
     !mainWindow.isDestroyed() &&
@@ -759,6 +1253,16 @@ function embeddedBrowserContents(tabId = '') {
   if (!contents || contents.isDestroyed()) {
     throw browserControlError(
       '内置浏览器尚未打开，请先调用 browser_open',
+    )
+  }
+  return contents
+}
+
+function automationBrowserContents() {
+  const contents = automationBrowserTab?.view.webContents
+  if (!contents || contents.isDestroyed()) {
+    throw browserControlError(
+      'MCP 后台浏览器尚未打开，请先调用 browser_open',
     )
   }
   return contents
@@ -858,26 +1362,11 @@ function executeEmbeddedBrowserScript(
     contents.executeJavaScript(script, true),
     delay(timeoutMs).then(() => {
       throw browserControlError(
-        '页面仍在加载或正在等待用户授权，请先完成内置浏览器中的操作',
+        'MCP 后台页面仍在加载或正在等待用户授权',
         409,
       )
     }),
   ])
-}
-
-function requestEmbeddedBrowserForAutomation(url) {
-  if (
-    !mainWindow ||
-    mainWindow.isDestroyed() ||
-    mainWindow.webContents.isDestroyed()
-  ) {
-    throw browserControlError('客户端窗口尚未就绪')
-  }
-  mainWindow.webContents.send('browser:automation-open', {
-    requestId: crypto.randomUUID(),
-    url,
-    title: 'Codex 内置浏览器',
-  })
 }
 
 async function openEmbeddedBrowserForAutomation(rawUrl) {
@@ -890,35 +1379,18 @@ async function openEmbeddedBrowserForAutomation(rawUrl) {
       400,
     )
   }
-  const hadBrowser = embeddedBrowserTabs.size > 0
-  if (!hadBrowser) {
-    requestEmbeddedBrowserForAutomation(target)
-    await waitForValue(
-      () =>
-        activeEmbeddedBrowserTab(),
-      12_000,
-      '等待内置浏览器打开超时',
-    )
-  } else {
-    createEmbeddedBrowserTab(target)
-  }
-  const contents = embeddedBrowserContents()
-  setEmbeddedBrowserVisible(true)
-  await delay(120)
-  const navigation = contents.getURL() || contents.isLoading()
-    ? {
-        ready: await waitForBrowserNavigation(contents),
-        error: '',
-        needsUserAction:
-          pendingCertificateDecisions.size > 0,
-      }
-    : await navigateEmbeddedBrowserWithTimeout(contents, target)
+  ensureAutomationBrowserTab()
+  const contents = automationBrowserContents()
+  const navigation = await navigateEmbeddedBrowserWithTimeout(
+    contents,
+    target,
+  )
   return {
-    ...embeddedBrowserState(true),
+    ...automationBrowserState(),
     navigationReady: navigation.ready,
     needsUserAction: navigation.needsUserAction,
     message: navigation.needsUserAction
-      ? '内置浏览器已弹出，请用户完成证书确认或登录后继续。'
+      ? 'MCP 后台浏览器需要完成证书确认或登录后继续。'
       : '',
     downloads: embeddedBrowserDownloads.slice(0, 10),
   }
@@ -934,23 +1406,23 @@ async function navigateEmbeddedBrowserForAutomation(rawUrl) {
       400,
     )
   }
-  const contents = embeddedBrowserContents()
+  const contents = automationBrowserContents()
   const navigation = await navigateEmbeddedBrowserWithTimeout(
     contents,
     target,
   )
   return {
-    ...embeddedBrowserState(true),
+    ...automationBrowserState(),
     navigationReady: navigation.ready,
     needsUserAction: navigation.needsUserAction,
     message: navigation.needsUserAction
-      ? '页面仍在加载或需要用户确认，请在内置浏览器中完成操作。'
+      ? 'MCP 后台页面仍在加载或需要用户确认。'
       : '',
   }
 }
 
-async function embeddedBrowserSnapshot() {
-  const contents = embeddedBrowserContents()
+async function automationBrowserSnapshot() {
+  const contents = automationBrowserContents()
   await settleEmbeddedBrowser(contents)
   return executeEmbeddedBrowserScript(
     contents,
@@ -973,10 +1445,10 @@ async function embeddedBrowserSnapshot() {
         const ref = 'wc-' + index
         element.setAttribute('data-workcove-ref', ref)
         const text = (
-          element.innerText ||
           element.getAttribute('aria-label') ||
           element.getAttribute('title') ||
           element.getAttribute('placeholder') ||
+          element.textContent ||
           ''
         ).replace(/\\s+/g, ' ').trim().slice(0, 240)
         const tag = element.tagName.toLowerCase()
@@ -1053,8 +1525,8 @@ function browserSelector(payload) {
   return selector
 }
 
-async function clickEmbeddedBrowserElement(payload) {
-  const contents = embeddedBrowserContents()
+async function clickAutomationBrowserElement(payload) {
+  const contents = automationBrowserContents()
   const selector = browserSelector(payload)
   const clicked = await executeEmbeddedBrowserScript(
     contents,
@@ -1080,12 +1552,12 @@ async function clickEmbeddedBrowserElement(payload) {
   await settleEmbeddedBrowser(contents)
   return {
     clicked,
-    ...embeddedBrowserState(true),
+    ...automationBrowserState(),
   }
 }
 
-async function typeIntoEmbeddedBrowser(payload) {
-  const contents = embeddedBrowserContents()
+async function typeIntoAutomationBrowser(payload) {
+  const contents = automationBrowserContents()
   const selector = browserSelector(payload)
   const text = typeof payload?.text === 'string' ? payload.text : ''
   const focused = await executeEmbeddedBrowserScript(
@@ -1137,23 +1609,47 @@ async function typeIntoEmbeddedBrowser(payload) {
   await settleEmbeddedBrowser(contents)
   return {
     focused,
-    ...embeddedBrowserState(true),
+    ...automationBrowserState(),
   }
 }
 
 async function fillEmbeddedBrowserCredentials(payload) {
-  const contents = embeddedBrowserContents()
+  const isAutomation = payload?.target === 'automation'
+  const contents = isAutomation
+    ? automationBrowserContents()
+    : embeddedBrowserContents()
   await settleEmbeddedBrowser(contents)
+  const previousUrl = contents.getURL()
   const result = await fillCredentialsIntoContents(contents, payload)
-  await delay(100)
+  let loginState = null
+  if (payload?.submit === true) {
+    await delay(220)
+    loginState = await waitForCredentialLogin(
+      contents,
+      previousUrl,
+      10_000,
+    )
+    await settleEmbeddedBrowser(contents, 7_000)
+  } else {
+    await delay(100)
+  }
   return {
     ...result,
-    ...embeddedBrowserState(true),
+    ...(loginState || {}),
+    ...(isAutomation
+      ? automationBrowserState()
+      : embeddedBrowserState(true)),
   }
 }
 
-function requestEmbeddedBrowserCredentialFill(payload) {
-  const contents = embeddedBrowserContents()
+async function requestEmbeddedBrowserCredentialFill(
+  payload,
+  target = 'embedded',
+) {
+  const isAutomation = target === 'automation'
+  const contents = isAutomation
+    ? automationBrowserContents()
+    : embeddedBrowserContents()
   let current
   try {
     current = new URL(contents.getURL())
@@ -1169,6 +1665,36 @@ function requestEmbeddedBrowserCredentialFill(payload) {
     mainWindow.webContents.isDestroyed()
   ) {
     throw browserControlError('客户端窗口尚未就绪')
+  }
+  const settled = await settleEmbeddedBrowser(contents)
+  if (settled) {
+    try {
+      const pageState = await readCredentialPageState(contents)
+      if (
+        !credentialPageRequiresUserAction({
+          url: pageState?.url || current.toString(),
+          title: contents.getTitle(),
+          passwordFieldVisible:
+            pageState?.passwordFieldVisible === true,
+        })
+      ) {
+        return {
+          ...(isAutomation
+            ? automationBrowserState()
+            : embeddedBrowserState(true)),
+          filledUsername: false,
+          filledPassword: false,
+          submitted: false,
+          loginAdvanced: true,
+          loginError: '',
+          passwordFieldVisible: false,
+          credentialFillSkipped: true,
+          message: '当前页面已有登录态，无需填充密码',
+        }
+      }
+    } catch {
+      // Fall through to the interactive credential picker.
+    }
   }
 
   const requestId = crypto.randomUUID()
@@ -1186,9 +1712,13 @@ function requestEmbeddedBrowserCredentialFill(payload) {
       resolve,
       reject,
       timer,
+      target,
     })
   })
-  mainWindow.webContents.send('browser:credential-fill-request', {
+  const eventName = isAutomation
+    ? 'browser:automation-credential-fill-request'
+    : 'browser:credential-fill-request'
+  mainWindow.webContents.send(eventName, {
     requestId,
     origin: current.origin,
     url: current.toString(),
@@ -1226,8 +1756,8 @@ function completeEmbeddedBrowserCredentialFill(payload) {
   return ''
 }
 
-async function pressEmbeddedBrowserKey(payload) {
-  const contents = embeddedBrowserContents()
+async function pressAutomationBrowserKey(payload) {
+  const contents = automationBrowserContents()
   const key = typeof payload?.key === 'string' ? payload.key.trim() : ''
   if (!key || key.length > 32) {
     throw browserControlError('按键无效', 400)
@@ -1253,11 +1783,11 @@ async function pressEmbeddedBrowserKey(payload) {
   })
   await delay(120)
   await settleEmbeddedBrowser(contents)
-  return embeddedBrowserState(true)
+  return automationBrowserState()
 }
 
-async function waitInEmbeddedBrowser(payload) {
-  const contents = embeddedBrowserContents()
+async function waitInAutomationBrowser(payload) {
+  const contents = automationBrowserContents()
   const timeoutMs = Math.min(
     30_000,
     Math.max(0, Number(payload?.timeoutMs) || 10_000),
@@ -1288,17 +1818,17 @@ async function waitInEmbeddedBrowser(payload) {
     await delay(milliseconds)
   }
   await settleEmbeddedBrowser(contents)
-  return embeddedBrowserState(true)
+  return automationBrowserState()
 }
 
-async function evaluateInEmbeddedBrowser(payload) {
+async function evaluateInAutomationBrowser(payload) {
   const script =
     typeof payload?.script === 'string' ? payload.script.trim() : ''
   if (!script) throw browserControlError('JavaScript 不能为空', 400)
   if (script.length > 100_000) {
     throw browserControlError('JavaScript 内容过长', 400)
   }
-  const contents = embeddedBrowserContents()
+  const contents = automationBrowserContents()
   const result = await executeEmbeddedBrowserScript(
     contents,
     script,
@@ -1311,9 +1841,17 @@ async function evaluateInEmbeddedBrowser(payload) {
   }
 }
 
-async function captureEmbeddedBrowserScreenshot(payload) {
-  const contents = embeddedBrowserContents()
-  const image = await contents.capturePage()
+async function captureAutomationBrowserScreenshot(payload) {
+  const contents = automationBrowserContents()
+  const image = await Promise.race([
+    contents.capturePage(),
+    delay(10_000).then(() => {
+      throw browserControlError(
+        '页面截图超时，请稍后重试或刷新内置浏览器',
+        408,
+      )
+    }),
+  ])
   const buffer = image.toPNG()
   const size = image.getSize()
   let savePath = ''
@@ -1480,7 +2018,7 @@ async function updateCapabilitySetFromWorkCove(payload) {
 async function handleBrowserControlAction(action, payload) {
   if (action === 'status') {
     return {
-      ...embeddedBrowserState(embeddedBrowserTabs.size > 0),
+      ...automationBrowserState(),
       downloads: embeddedBrowserDownloads.slice(0, 10),
     }
   }
@@ -1491,28 +2029,31 @@ async function handleBrowserControlAction(action, payload) {
     return navigateEmbeddedBrowserForAutomation(payload?.url)
   }
   if (action === 'snapshot') {
-    return embeddedBrowserSnapshot()
+    return automationBrowserSnapshot()
   }
   if (action === 'click') {
-    return clickEmbeddedBrowserElement(payload)
+    return clickAutomationBrowserElement(payload)
   }
   if (action === 'type') {
-    return typeIntoEmbeddedBrowser(payload)
+    return typeIntoAutomationBrowser(payload)
   }
   if (action === 'press') {
-    return pressEmbeddedBrowserKey(payload)
+    return pressAutomationBrowserKey(payload)
   }
   if (action === 'fillCredentials') {
-    return requestEmbeddedBrowserCredentialFill(payload)
+    return requestEmbeddedBrowserCredentialFill(
+      payload,
+      'automation',
+    )
   }
   if (action === 'wait') {
-    return waitInEmbeddedBrowser(payload)
+    return waitInAutomationBrowser(payload)
   }
   if (action === 'evaluate') {
-    return evaluateInEmbeddedBrowser(payload)
+    return evaluateInAutomationBrowser(payload)
   }
   if (action === 'screenshot') {
-    return captureEmbeddedBrowserScreenshot(payload)
+    return captureAutomationBrowserScreenshot(payload)
   }
   if (action === 'downloads') {
     return {
@@ -1580,12 +2121,15 @@ async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 980,
-    minHeight: 680,
+    minWidth: 720,
+    minHeight: 560,
     title: APP_TITLE,
     backgroundColor: '#eceef2',
     show: false,
     frame: false,
+    resizable: true,
+    maximizable: true,
+    fullscreenable: true,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       partition: app.isPackaged ? CLIENT_PARTITION : DEV_PARTITION,
@@ -1599,6 +2143,7 @@ async function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => {
     closeEmbeddedBrowser()
+    closeAutomationBrowser()
     if (updateTimer) {
       clearInterval(updateTimer)
       updateTimer = null
@@ -1611,9 +2156,44 @@ async function createWindow() {
   mainWindow.on('leave-full-screen', () => {
     sendEmbeddedBrowserState()
   })
+  mainWindow.on('restore', () => {
+    refreshVisibleEmbeddedBrowserSoon()
+  })
+  mainWindow.on('show', () => {
+    refreshVisibleEmbeddedBrowserSoon()
+  })
+  mainWindow.on('focus', () => {
+    refreshVisibleEmbeddedBrowserSoon()
+  })
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    try {
+      void shell.openExternal(normalizeHttpUrl(url))
+    } catch {
+      // Keep invalid popup protocols blocked.
+    }
     return { action: 'deny' }
+  })
+  const keepMainWindowOnAppOrigin = (event, url) => {
+    const appOrigin = app.isPackaged ? CLIENT_ORIGIN : DEV_WEB_URL
+    if (isSameOriginNavigation(url, appOrigin)) return
+    event.preventDefault()
+    try {
+      void shell.openExternal(normalizeHttpUrl(url))
+    } catch {
+      // Keep invalid or unsafe protocols inside the app.
+    }
+  }
+  mainWindow.webContents.on('will-navigate', keepMainWindowOnAppOrigin)
+  mainWindow.webContents.on('will-redirect', keepMainWindowOnAppOrigin)
+  mainWindow.webContents.on('did-start-loading', () => {
+    if (embeddedBrowserTabs.size === 0) return
+    embeddedBrowserVisible = false
+    embeddedBrowserVisibilityLocked = false
+    activeEmbeddedBrowserTab()?.view.setVisible(false)
+  })
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (embeddedBrowserTabs.size === 0) return
+    setTimeout(() => sendEmbeddedBrowserState(), 0)
   })
 
   mainWindow.webContents.once('did-finish-load', () => {
@@ -1657,11 +2237,10 @@ async function chooseApplicationFromDialog() {
     throw new Error('请选择 macOS .app 应用')
   }
 
-  const icon = await app.getFileIcon(applicationPath, { size: 'large' })
   return {
     path: applicationPath,
     name: path.basename(applicationPath, path.extname(applicationPath)),
-    iconDataUrl: icon.isEmpty() ? null : icon.toDataURL(),
+    iconDataUrl: await readApplicationIcon(applicationPath),
   }
 }
 
@@ -1930,6 +2509,8 @@ function backendEnvironment(runtimeDirectory) {
   return {
     ...process.env,
     WORKCOVE_PROFILE: 'client,local',
+    WORKCOVE_VERSION: releaseInfo.version,
+    WORKCOVE_RELEASE_CODE: runtimeStartup.releaseCode,
     WORKCOVE_SERVER_PORT: String(CLIENT_PORT),
     WORKCOVE_DB_URL: process.env.WORKCOVE_CLIENT_DB_URL || CLIENT_DB_URL,
     WORKCOVE_HOME: backendHome,
@@ -2293,7 +2874,7 @@ app.whenReady().then(async () => {
       certificate,
       callback,
     ) => {
-      if (!embeddedBrowserTabByContents(webContents)) {
+      if (!managedBrowserByContents(webContents)) {
         return
       }
       event.preventDefault()
@@ -2339,6 +2920,75 @@ app.whenReady().then(async () => {
       }
     },
   )
+  ipcMain.handle(
+    'development:show-work-file-in-folder',
+    async (event, targetPath, roots) => {
+      assertMainRenderer(event)
+      try {
+        const filePath = await resolveWorkFile(targetPath, roots)
+        shell.showItemInFolder(filePath)
+        return ''
+      } catch (error) {
+        return error instanceof Error
+          ? error.message
+          : '无法在文件夹中显示文件'
+      }
+    },
+  )
+  ipcMain.handle(
+    'development:preview-local-image',
+    async (event, targetPath) => {
+      assertMainRenderer(event)
+      try {
+        if (typeof targetPath !== 'string' || !targetPath.trim()) {
+          throw new Error('图片路径无效')
+        }
+        const filePath = path.resolve(targetPath.trim())
+        const contentTypes = new Map([
+          ['.png', 'image/png'],
+          ['.jpg', 'image/jpeg'],
+          ['.jpeg', 'image/jpeg'],
+          ['.webp', 'image/webp'],
+          ['.gif', 'image/gif'],
+        ])
+        const contentType = contentTypes.get(
+          path.extname(filePath).toLowerCase(),
+        )
+        if (!contentType) {
+          throw new Error('只支持预览 png、jpg、jpeg、webp 或 gif 图片')
+        }
+        const stat = await fs.promises.stat(filePath)
+        if (!stat.isFile()) throw new Error('图片文件不存在')
+        if (stat.size <= 0 || stat.size > 20 * 1024 * 1024) {
+          throw new Error('图片为空或超过 20MB')
+        }
+        const content = await fs.promises.readFile(filePath)
+        return {
+          dataUrl:
+            `data:${contentType};base64,${content.toString('base64')}`,
+          error: '',
+        }
+      } catch (error) {
+        return {
+          dataUrl: '',
+          error:
+            error instanceof Error ? error.message : '无法读取本地图片',
+        }
+      }
+    },
+  )
+  ipcMain.handle('clipboard:write-text', (event, value) => {
+    assertMainRenderer(event)
+    if (typeof value !== 'string' || value.length > 20_000) {
+      return '复制内容无效'
+    }
+    clipboard.writeText(value)
+    return ''
+  })
+  ipcMain.handle(
+    'mail:save-attachment',
+    (event, payload) => saveMailAttachmentFile(event, payload),
+  )
   ipcMain.handle('development:open-with-idea', async (_event, targetPath) =>
     openProjectWithIdea(targetPath),
   )
@@ -2375,6 +3025,10 @@ app.whenReady().then(async () => {
     assertMainRenderer(event)
     return openEmbeddedBrowser(targetUrl)
   })
+  ipcMain.handle('browser:get-state', (event) => {
+    assertMainRenderer(event)
+    return embeddedBrowserState()
+  })
   ipcMain.handle('browser:new-tab', (event, targetUrl = 'about:blank') => {
     assertMainRenderer(event)
     createEmbeddedBrowserTab(targetUrl)
@@ -2387,6 +3041,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('browser:close-tab', (event, tabId) => {
     assertMainRenderer(event)
     return closeEmbeddedBrowserTab(tabId)
+  })
+  ipcMain.handle('browser:show-tab-menu', (event, tabId) => {
+    assertMainRenderer(event)
+    showEmbeddedBrowserTabMenu(tabId)
+    return ''
   })
   ipcMain.handle('browser:navigate', (event, targetUrl, tabId = '') => {
     assertMainRenderer(event)
@@ -2429,6 +3088,10 @@ app.whenReady().then(async () => {
     assertMainRenderer(event)
     setEmbeddedBrowserVisible(visible)
   })
+  ipcMain.handle('browser:refresh-view', (event) => {
+    assertMainRenderer(event)
+    return refreshEmbeddedBrowserView()
+  })
   ipcMain.handle('browser:toggle-fullscreen', (event) => {
     assertMainRenderer(event)
     return toggleEmbeddedBrowserFullscreen()
@@ -2444,6 +3107,22 @@ app.whenReady().then(async () => {
   ipcMain.handle('browser:close', (event) => {
     assertMainRenderer(event)
     closeEmbeddedBrowser()
+  })
+  ipcMain.handle('browser:show-automation', (event, bounds) => {
+    assertMainRenderer(event)
+    positionAutomationBrowser(bounds)
+  })
+  ipcMain.handle('browser:hide-automation', (event) => {
+    assertMainRenderer(event)
+    hideAutomationBrowser()
+  })
+  ipcMain.on('browser:set-automation-bounds', (event, bounds) => {
+    try {
+      assertMainRenderer(event)
+      positionAutomationBrowser(bounds)
+    } catch {
+      // Layout can briefly be zero-sized while the credential dialog opens.
+    }
   })
   ipcMain.on('browser:set-bounds', (event, bounds) => {
     try {
@@ -2466,10 +3145,14 @@ app.whenReady().then(async () => {
   )
   ipcMain.handle(
     'vault:touch-id-unlock',
-    (_event, accountKey) => unlockTouchIdSecret(accountKey),
+    (_event, accountKey, unlockMinutes) =>
+      unlockTouchIdSecret(accountKey, unlockMinutes),
   )
   ipcMain.handle('vault:touch-id-clear', (_event, accountKey) =>
     clearTouchIdSecret(accountKey),
+  )
+  ipcMain.handle('vault:touch-id-reset', (_event, accountKey) =>
+    resetTouchIdSession(accountKey),
   )
 
   try {
@@ -2492,6 +3175,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   closeEmbeddedBrowser()
+  closeAutomationBrowser()
   browserControlEndpoint?.server.close()
   browserControlEndpoint = null
   if (browserControlDescriptorPath) {

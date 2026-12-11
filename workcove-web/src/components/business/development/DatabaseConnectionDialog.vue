@@ -429,16 +429,6 @@ async function save() {
   flex: 1;
 }
 
-.database-spin {
-  animation: database-spin 900ms linear infinite;
-}
-
-@keyframes database-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (max-width: 560px) {
   .database-connection-form {
     padding: 0 var(--space-4) var(--space-4);

@@ -3,6 +3,7 @@ import { TriangleAlert } from '@lucide/vue'
 
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
+import type { UiDialogStacking } from '@/types/ui'
 
 const props = withDefaults(
   defineProps<{
@@ -12,6 +13,7 @@ const props = withDefaults(
     confirmLabel?: string
     busyLabel?: string
     busy?: boolean
+    stacking?: UiDialogStacking
   }>(),
   {
     description: '',
@@ -19,6 +21,7 @@ const props = withDefaults(
     confirmLabel: '删除',
     busyLabel: '处理中…',
     busy: false,
+    stacking: 'default',
   },
 )
 
@@ -37,6 +40,7 @@ function close() {
     :title="title"
     :description="description"
     initial-focus=".ui-confirm-dialog__cancel"
+    :stacking="stacking"
     height="auto"
     @close="close"
   >

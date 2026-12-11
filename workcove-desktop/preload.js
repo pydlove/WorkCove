@@ -4,6 +4,7 @@ let embeddedBrowserStateListener = null
 let embeddedBrowserCommandListener = null
 let embeddedBrowserAutomationOpenListener = null
 let embeddedBrowserCredentialFillListener = null
+let automationBrowserCredentialFillListener = null
 
 contextBridge.exposeInMainWorld('workCoveDesktop', {
   platform: process.platform,
@@ -23,6 +24,18 @@ contextBridge.exposeInMainWorld('workCoveDesktop', {
     ipcRenderer.invoke('development:search-work-files', roots, query),
   openWorkFile: (targetPath, roots) =>
     ipcRenderer.invoke('development:open-work-file', targetPath, roots),
+  showWorkFileInFolder: (targetPath, roots) =>
+    ipcRenderer.invoke(
+      'development:show-work-file-in-folder',
+      targetPath,
+      roots,
+    ),
+  previewLocalImage: (targetPath) =>
+    ipcRenderer.invoke('development:preview-local-image', targetPath),
+  copyText: (value) =>
+    ipcRenderer.invoke('clipboard:write-text', value),
+  saveMailAttachment: (payload) =>
+    ipcRenderer.invoke('mail:save-attachment', payload),
   openWithIdea: (targetPath) =>
     ipcRenderer.invoke('development:open-with-idea', targetPath),
   revertCodexFileChanges: (payload) =>
@@ -38,16 +51,26 @@ contextBridge.exposeInMainWorld('workCoveDesktop', {
     ipcRenderer.invoke('shortcut:open-external', targetUrl),
   openEmbeddedBrowser: (targetUrl) =>
     ipcRenderer.invoke('browser:open', targetUrl),
+  getEmbeddedBrowserState: () =>
+    ipcRenderer.invoke('browser:get-state'),
   newEmbeddedBrowserTab: (targetUrl = 'about:blank') =>
     ipcRenderer.invoke('browser:new-tab', targetUrl),
   activateEmbeddedBrowserTab: (tabId) =>
     ipcRenderer.invoke('browser:activate-tab', tabId),
   closeEmbeddedBrowserTab: (tabId) =>
     ipcRenderer.invoke('browser:close-tab', tabId),
+  showEmbeddedBrowserTabMenu: (tabId) =>
+    ipcRenderer.invoke('browser:show-tab-menu', tabId),
   navigateEmbeddedBrowser: (targetUrl, tabId) =>
     ipcRenderer.invoke('browser:navigate', targetUrl, tabId),
   setEmbeddedBrowserBounds: (bounds) =>
     ipcRenderer.send('browser:set-bounds', bounds),
+  showAutomationBrowser: (bounds) =>
+    ipcRenderer.invoke('browser:show-automation', bounds),
+  hideAutomationBrowser: () =>
+    ipcRenderer.invoke('browser:hide-automation'),
+  setAutomationBrowserBounds: (bounds) =>
+    ipcRenderer.send('browser:set-automation-bounds', bounds),
   backEmbeddedBrowser: (tabId) =>
     ipcRenderer.invoke('browser:back', tabId),
   forwardEmbeddedBrowser: (tabId) =>
@@ -62,6 +85,8 @@ contextBridge.exposeInMainWorld('workCoveDesktop', {
     ipcRenderer.invoke('browser:credential-fill-complete', payload),
   setEmbeddedBrowserVisible: (visible) =>
     ipcRenderer.invoke('browser:set-visible', visible),
+  refreshEmbeddedBrowserView: () =>
+    ipcRenderer.invoke('browser:refresh-view'),
   toggleEmbeddedBrowserFullscreen: () =>
     ipcRenderer.invoke('browser:toggle-fullscreen'),
   showEmbeddedBrowserMenu: () =>
@@ -154,14 +179,42 @@ contextBridge.exposeInMainWorld('workCoveDesktop', {
     )
     embeddedBrowserCredentialFillListener = null
   },
+  onAutomationBrowserCredentialFillRequest: (callback) => {
+    if (automationBrowserCredentialFillListener) {
+      ipcRenderer.removeListener(
+        'browser:automation-credential-fill-request',
+        automationBrowserCredentialFillListener,
+      )
+    }
+    automationBrowserCredentialFillListener = (_event, request) =>
+      callback(request)
+    ipcRenderer.on(
+      'browser:automation-credential-fill-request',
+      automationBrowserCredentialFillListener,
+    )
+  },
+  offAutomationBrowserCredentialFillRequest: () => {
+    if (!automationBrowserCredentialFillListener) return
+    ipcRenderer.removeListener(
+      'browser:automation-credential-fill-request',
+      automationBrowserCredentialFillListener,
+    )
+    automationBrowserCredentialFillListener = null
+  },
   touchIdAvailable: () =>
     ipcRenderer.invoke('vault:touch-id-available'),
   touchIdStatus: (accountKey) =>
     ipcRenderer.invoke('vault:touch-id-status', accountKey),
   storeTouchIdSecret: (accountKey, secret) =>
     ipcRenderer.invoke('vault:touch-id-store', accountKey, secret),
-  unlockTouchIdSecret: (accountKey) =>
-    ipcRenderer.invoke('vault:touch-id-unlock', accountKey),
+  unlockTouchIdSecret: (accountKey, unlockMinutes) =>
+    ipcRenderer.invoke(
+      'vault:touch-id-unlock',
+      accountKey,
+      unlockMinutes,
+    ),
   clearTouchIdSecret: (accountKey) =>
     ipcRenderer.invoke('vault:touch-id-clear', accountKey),
+  resetTouchIdSession: (accountKey) =>
+    ipcRenderer.invoke('vault:touch-id-reset', accountKey),
 })

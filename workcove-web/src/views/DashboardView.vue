@@ -13,17 +13,22 @@ import {
   ChevronRight,
   Clock3,
   Code2,
+  Copy,
   Database,
   FileText,
   FolderKanban,
   FolderCode,
+  FolderOpen,
   FlaskConical,
   GitBranch,
   Globe2,
+  HardDrive,
   History,
   Home,
   Inbox,
+  Info,
   KeyRound,
+  Keyboard,
   ListTodo,
   LogIn,
   LogOut,
@@ -42,8 +47,12 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
+  Terminal,
   Trash2,
   UserRound,
+  WandSparkles,
+  Workflow,
   X,
 } from '@lucide/vue'
 import type { Component } from 'vue'
@@ -58,7 +67,10 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { getCodexStatus } from '@/api/codex'
+import {
+  getAutomationCaseSettings,
+  getCodexStatus,
+} from '@/api/codex'
 import { getCcSwitchUsage } from '@/api/ccSwitch'
 import {
   getUnreadNotificationCount,
@@ -66,9 +78,25 @@ import {
   markAllCalendarNotificationsRead,
   markCalendarNotificationRead,
 } from '@/api/calendar'
-import { getSystemHealth } from '@/api/system'
+import {
+  getSystemServices,
+  type SystemServiceStatus,
+} from '@/api/system'
 import { prepareZentaoTestRun } from '@/api/zentao'
+import { searchMailMessages } from '@/api/mail'
+import {
+  getVaultSecret,
+  getVaultStatus,
+  listVaultEntries,
+} from '@/api/vault'
+import {
+  discoverGitRepositories,
+  executeGitOperation,
+  getGitReviewContext,
+  inspectGitRepository,
+} from '@/api/gitRepositories'
 import ccSwitchIcon from '@/assets/integrations/cc-switch.png'
+import clickhouseIcon from '@/assets/integrations/clickhouse.svg'
 import codexIcon from '@/assets/integrations/codex.png'
 import mysqlIcon from '@/assets/integrations/mysql.svg'
 import sogouInputIcon from '@/assets/integrations/sogou-input.png'
@@ -82,19 +110,28 @@ import ApplicationLibrary from '@/components/business/applications/ApplicationLi
 import DeploymentLibrary from '@/components/business/development/DeploymentLibrary.vue'
 import CodeReviewLibrary from '@/components/business/development/CodeReviewLibrary.vue'
 import GitRepositoryLibrary from '@/components/business/development/GitRepositoryLibrary.vue'
+import JenkinsLibrary from '@/components/business/development/JenkinsLibrary.vue'
 import ServerManagement from '@/components/business/development/ServerManagement.vue'
 import TestEnvironmentLibrary from '@/components/business/development/TestEnvironmentLibrary.vue'
 import TestEnvironmentPickerDialog from '@/components/business/development/TestEnvironmentPickerDialog.vue'
 import WorkDirectoryLibrary from '@/components/business/development/WorkDirectoryLibrary.vue'
+import AutomationCaseLibrary from '@/components/business/development/AutomationCaseLibrary.vue'
 import ZentaoBugLibrary from '@/components/business/development/ZentaoBugLibrary.vue'
 import MailWorkspace from '@/components/business/mail/MailWorkspace.vue'
+import CodexFooterProgress from '@/components/business/codex/CodexFooterProgress.vue'
 import ProfileEditor from '@/components/business/ProfileEditor.vue'
+import AgentEngineSettings from '@/components/business/settings/AgentEngineSettings.vue'
 import CodexIdentitySettings from '@/components/business/settings/CodexIdentitySettings.vue'
+import AccountSecuritySettings from '@/components/business/settings/AccountSecuritySettings.vue'
+import DiskCleanupSettings from '@/components/business/settings/DiskCleanupSettings.vue'
+import GlobalSearchHotkeySettings from '@/components/business/settings/GlobalSearchHotkeySettings.vue'
 import ScreensaverSettings from '@/components/business/settings/ScreensaverSettings.vue'
 import StyleGuidePanel from '@/components/business/settings/StyleGuidePanel.vue'
 import TaskLibrary from '@/components/business/tasks/TaskLibrary.vue'
+import VaultPasswordPicker from '@/components/business/vault/VaultPasswordPicker.vue'
 import EmbeddedBrowserDialog from '@/components/business/websites/EmbeddedBrowserDialog.vue'
 import WebsiteLibrary from '@/components/business/websites/WebsiteLibrary.vue'
+import ShortcutVisual from '@/components/business/workbench/ShortcutVisual.vue'
 import WorkbenchHome from '@/components/business/workbench/WorkbenchHome.vue'
 import WellnessReminderBar from '@/components/business/workbench/WellnessReminderBar.vue'
 import WellnessQuickActions from '@/components/business/workbench/WellnessQuickActions.vue'
@@ -103,11 +140,16 @@ import WellnessRestOverlay from '@/components/business/workbench/WellnessRestOve
 import WorkspaceSwitcher from '@/components/business/workspaces/WorkspaceSwitcher.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import CodexMark from '@/components/ui/CodexMark.vue'
+import UiButton from '@/components/ui/UiButton.vue'
 import UiConfirmDialog from '@/components/ui/UiConfirmDialog.vue'
+import UiDialog from '@/components/ui/UiDialog.vue'
 import UiPagination from '@/components/ui/UiPagination.vue'
 import UiFidgetSpinner from '@/components/ui/UiFidgetSpinner.vue'
+import UiSearchInput from '@/components/ui/UiSearchInput.vue'
 import UiSegmentedControl from '@/components/ui/UiSegmentedControl.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
+import SettingsCard from '@/components/ui/SettingsCard.vue'
+import SettingsRow from '@/components/ui/SettingsRow.vue'
 import ZentaoMark from '@/components/ui/ZentaoMark.vue'
 import { useActivityTracker } from '@/composables/useActivityTracker'
 import { usePagination } from '@/composables/usePagination'
@@ -121,13 +163,18 @@ import {
 import {
   applyWorkTaskExecutionUpdate,
   normalizeWorkTask,
+  workTaskListSummary,
 } from '@/services/userTasks'
 import {
   canSearchWorkFiles,
+  copyAbsolutePath,
   openWorkFile,
   searchWorkFiles,
+  showWorkFileInFolder,
   type WorkFileSearchItem,
 } from '@/services/workFileSearch'
+import { zentaoAutomationCasePrompt } from '@/utils/zentaoAutomationCase'
+import { shortcutIconUrls } from '@/services/localShortcuts'
 import {
   loadSearchHistory,
   saveSearchHistory,
@@ -139,6 +186,12 @@ import {
   VAULT_UNLOCK_MINUTE_OPTIONS,
 } from '@/services/vaultPreferences'
 import {
+  DEFAULT_GLOBAL_SEARCH_SHORTCUT,
+  globalSearchShortcutLabel,
+  matchesGlobalSearchShortcut,
+  normalizeGlobalSearchShortcut,
+} from '@/services/globalSearchShortcuts'
+import {
   checkMailNotifications,
   loadMailNotifications,
   markAllMailNotificationsRead,
@@ -147,6 +200,7 @@ import {
   type MailInboxNotification,
 } from '@/services/mailNotifications'
 import { zentaoTestRepairPrompt } from '@/services/zentaoTestRepair'
+import { publishZentaoTestResultComment } from '@/services/zentaoTestComment'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useActivityStore } from '@/stores/useActivityStore'
 import { useCodexStore } from '@/stores/useCodexStore'
@@ -163,6 +217,8 @@ import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
 import { useWorkNoteStore } from '@/stores/useWorkNoteStore'
 import { useWellnessStore } from '@/stores/useWellnessStore'
 import { useZentaoStore } from '@/stores/useZentaoStore'
+import { useZentaoPlanStore } from '@/stores/useZentaoPlanStore'
+import { useZentaoTestStore } from '@/stores/useZentaoTestStore'
 import {
   useThemeStore,
   type FontPreference,
@@ -176,13 +232,87 @@ import type {
   WorkTaskInput,
   WorkTaskProjectOption,
 } from '@/types/workbench'
-import type { CodexTestRepairTaskPayload } from '@/types/codex'
+import type {
+  CodexTask,
+  CodexTaskAttachment,
+  CodexTestRepairTaskPayload,
+} from '@/types/codex'
 import type { WorkNote as StoredWorkNote } from '@/types/workNote'
 import type { CalendarNotification } from '@/types/calendar'
+import type { DeploymentConfig } from '@/types/deployment'
+import type {
+  GitCommitInfo,
+  GitRepository,
+  GitReviewContext,
+  GitRepositoryStatus,
+} from '@/types/gitRepository'
+import { buildCodexQuickCommitPrompt } from '@/utils/codexCommitPrompt'
+import type { PageSearchRequest } from '@/types/pageSearch'
+import type {
+  MailOpenRequest,
+  MailSearchResult,
+} from '@/types/mail'
 import type { TestEnvironment } from '@/types/testEnvironment'
+import {
+  DEFAULT_VAULT_CATEGORY,
+  type VaultEntry,
+} from '@/types/vault'
 import type { ZentaoBug } from '@/types/zentao'
 import type { ZentaoTestResult } from '@/types/zentaoTest'
+import type {
+  ZentaoPlanDeployment,
+  ZentaoPlanProject,
+  ZentaoPlanRun,
+  ZentaoPlanStage,
+  ZentaoPlanTaskContext,
+} from '@/types/zentaoPlan'
+import { codexProjectsForWorkspace } from '@/utils/codexProjects'
+import { codexTaskDisplayText } from '@/utils/codexTaskDisplay'
+import {
+  codeReviewPatchFromTask,
+  codeReviewPrompt,
+} from '@/utils/codeReview'
+import {
+  deploymentTriggerPaths,
+  deploymentsForPlanTest,
+} from '@/utils/deploymentScope'
 import { openWebsiteUrl } from '@/utils/openWebsite'
+import { extractZentaoResolution } from '@/utils/zentaoResolution'
+import {
+  canMarkZentaoBugResolved,
+  isZentaoBugFinished,
+  zentaoBugStatusMeta,
+  zentaoBugsReadyToAutoResolve,
+} from '@/utils/zentaoBugWorkflow'
+import { autoSelectVaultCredential } from '@/utils/vaultCredentialMatch'
+import {
+  hasNewPlanCommit,
+  isPathWithinProject,
+  parseZentaoVerification,
+  planCodeReviewEnabled,
+  planChangedPathDirectory,
+  planReviewFilesForCommit,
+  relatedFilesFromCodexTask,
+  reusableZentaoPlanSessionId,
+  nextZentaoPlanBug,
+  zentaoPlanBugProcessingSignature,
+  zentaoPlanBugForRun,
+  zentaoPlanCommitPrompt,
+  zentaoPlanRepairLimitReached,
+  zentaoPlanRepairLimitReason,
+  zentaoPlanResumeMode,
+  zentaoPlanResumeStage,
+  zentaoPlanSolvePrompt,
+  zentaoPlanVerificationPrompt,
+} from '@/utils/zentaoPlan'
+import { runZentaoPlanDeploymentBatch } from '@/utils/zentaoPlanDeployment'
+import { presentZentaoPlanError } from '@/utils/zentaoPlanError'
+import {
+  findZentaoPlanStageTask,
+  zentaoPlanStageLabels,
+} from '@/utils/zentaoPlanHistory'
+import { zentaoTestResultPassed } from '@/utils/zentaoTestResult'
+import { zentaoManualReviewPrompt } from '@/utils/zentaoManualReview'
 import {
   formatWellnessDuration,
   localDateKey,
@@ -204,8 +334,10 @@ type ViewId =
   | 'gitRepositories'
   | 'databases'
   | 'deployments'
+  | 'jenkins'
   | 'zentaoBugs'
   | 'codeReviews'
+  | 'automationCases'
   | 'testEnvironments'
   | 'servers'
   | 'tasks'
@@ -219,12 +351,30 @@ type ViewId =
 
 type NavigationMode = 'normal' | 'accordion'
 type NavigationGroup = 'daily' | 'development' | 'resource'
+type SettingsSection =
+  | 'general'
+  | 'security'
+  | 'appearance'
+  | 'shortcuts'
+  | 'assistant'
+  | 'integrations'
+  | 'services'
+  | 'storage'
+  | 'about'
 
-type DatabaseStatus =
-  | 'checking'
-  | 'connected'
-  | 'disconnected'
-  | 'offline'
+interface SettingsNavigationItem {
+  id: SettingsSection
+  label: string
+  description: string
+  icon: Component
+}
+
+interface SettingsNavigationGroup {
+  id: string
+  label: string
+  items: SettingsNavigationItem[]
+}
+
 type LocalIntegrationStatus =
   | 'checking'
   | 'ready'
@@ -256,6 +406,7 @@ type GlobalSearchKind =
   | 'codeReview'
   | 'testEnvironment'
   | 'server'
+  | 'mail'
 
 interface GlobalSearchResult {
   key: string
@@ -266,6 +417,10 @@ interface GlobalSearchResult {
   title: string
   subtitle: string
   icon: Component
+  iconUrls?: string[]
+  mailAccountId?: number
+  mailFolderPath?: string
+  mailUid?: string
 }
 
 const viewIds: ViewId[] = [
@@ -277,8 +432,10 @@ const viewIds: ViewId[] = [
   'gitRepositories',
   'databases',
   'deployments',
+  'jenkins',
   'zentaoBugs',
   'codeReviews',
+  'automationCases',
   'testEnvironments',
   'servers',
   'tasks',
@@ -318,6 +475,8 @@ const databaseStore = useDatabaseStore()
 const deploymentStore = useDeploymentStore()
 const managedServerStore = useManagedServerStore()
 const zentaoStore = useZentaoStore()
+const zentaoTestStore = useZentaoTestStore()
+const zentaoPlanStore = useZentaoPlanStore()
 const codeReviewStore = useCodeReviewStore()
 const testEnvironmentStore = useTestEnvironmentStore()
 const codexStore = useCodexStore()
@@ -337,6 +496,10 @@ function routeView(): ViewId {
 }
 
 const activeView = ref<ViewId>(routeView())
+const contentScroll = ref<HTMLElement | null>(null)
+const settingsSection = ref<SettingsSection>('general')
+const settingsSearchQuery = ref('')
+const settingsContent = ref<HTMLElement | null>(null)
 const mobileNavOpen = ref(false)
 const sidebarCollapsed = ref(false)
 const profileMenuOpen = ref(false)
@@ -356,19 +519,39 @@ const searchHistoryOpen = ref(false)
 const searchHistoryEntries = ref<SearchHistoryEntry[]>([])
 const workFileResults = ref<WorkFileSearchItem[]>([])
 const workFileSearchLoading = ref(false)
+const mailSearchResults = ref<MailSearchResult[]>([])
+const mailSearchLoading = ref(false)
+const mailOpenRequest = ref<MailOpenRequest | null>(null)
+const workFileContextMenu = ref<{
+  result: GlobalSearchResult
+  x: number
+  y: number
+} | null>(null)
+const workFileContextMenuElement = ref<HTMLElement | null>(null)
 let workFileSearchTimer: number | null = null
+let mailSearchTimer: number | null = null
+let systemServicesSequence = 0
 let workFileSearchSequence = 0
+let mailSearchSequence = 0
+let lastShiftPressAt = 0
 const notesWorkspace = ref<{ startComposer: () => void } | null>(null)
 const notesQuickCapturePending = ref(false)
 const launchOnLogin = ref(true)
 const compactSidebar = ref(false)
 const navigationMode = ref<NavigationMode>('normal')
 const vaultUnlockMinutes = ref(DEFAULT_VAULT_UNLOCK_MINUTES)
+const globalSearchShortcut = ref(DEFAULT_GLOBAL_SEARCH_SHORTCUT)
+const doubleShiftSearchEnabled = ref(true)
 const codexDisplayName = ref(DEFAULT_CODEX_ASSISTANT_NAME)
 const codexIconDataUrl = ref<string | null>(null)
-const databaseStatus = ref<DatabaseStatus>('checking')
+const systemServices = ref<SystemServiceStatus[]>([])
+const systemServicesLoading = ref(false)
+const systemServicesError = ref('')
+const systemServicesCheckedAt = ref('')
 const codexStatus = ref<LocalIntegrationStatus>('checking')
 const codexDetail = ref('正在检测本地 Codex CLI')
+const dshStatus = ref<LocalIntegrationStatus>('checking')
+const dshDetail = ref('正在检测本地 DSH')
 const ccSwitchStatus = ref<LocalIntegrationStatus>('checking')
 const ccSwitchDetail = ref('正在检测本地 CC Switch')
 const styleGuideOpen = ref(false)
@@ -380,20 +563,68 @@ const supportsEmbeddedBrowser = Boolean(
 )
 const embeddedBrowserRequest =
   ref<EmbeddedBrowserAutomationOpenRequest | null>(null)
+const embeddedBrowserRef = ref<{
+  openUrlInNewTab: (url: string) => Promise<void>
+  restoreBrowser: () => Promise<void>
+} | null>(null)
+const automationCredentialRequest =
+  ref<EmbeddedBrowserCredentialFillRequest | null>(null)
+const automationCredentialEntryId = ref<number | null>(null)
+const automationCredentialVaultBusy = ref(false)
+const automationCredentialFillBusy = ref(false)
+const automationCredentialVaultOverlayOpen = ref(false)
+const automationCredentialBusy = computed(
+  () =>
+    automationCredentialVaultBusy.value ||
+    automationCredentialFillBusy.value,
+)
+const automationCredentialDefaultCategory = computed(() => {
+  const request = automationCredentialRequest.value
+  if (!request) return DEFAULT_VAULT_CATEGORY
+  try {
+    const origin = new URL(request.url).origin
+    return (
+      shortcutStore.websites.find((website) => {
+        if (website.workspaceId !== workspaceStore.activeWorkspaceId) {
+          return false
+        }
+        try {
+          return new URL(website.url).origin === origin
+        } catch {
+          return false
+        }
+      })?.category || DEFAULT_VAULT_CATEGORY
+    )
+  } catch {
+    return DEFAULT_VAULT_CATEGORY
+  }
+})
+const automationCredentialError = ref('')
+const automationBrowserSurface = ref<HTMLElement | null>(null)
+let automationBrowserResizeObserver: ResizeObserver | null = null
+let automationBrowserSyncFrame = 0
 const testEnvironmentPickerBug = ref<ZentaoBug | null>(null)
 const zentaoBugOpenRequest = ref<{
   bugId: number
   remoteId: string
   nonce: number
+  searchText?: string
+  filter?: 'processing' | 'verification' | 'blocked' | 'completed' | 'all'
+  openDetails?: boolean
 } | null>(null)
+const pageSearchRequest = ref<
+  (PageSearchRequest & { targetView: ViewId }) | null
+>(null)
 const testEnvironmentLaunching = ref(false)
 const developmentViews = new Set<ViewId>([
   'workDirectories',
   'gitRepositories',
   'databases',
   'deployments',
+  'jenkins',
   'zentaoBugs',
   'codeReviews',
+  'automationCases',
   'testEnvironments',
   'servers',
 ])
@@ -523,17 +754,23 @@ const dailyNavigation: NavigationItem[] = [
 ]
 const developmentNavigation: NavigationItem[] = [
   { id: 'workDirectories', label: '工作目录', icon: FolderCode },
-  { id: 'gitRepositories', label: 'Git 仓库', icon: GitBranch },
-  { id: 'databases', label: '数据库', icon: Database },
-  { id: 'servers', label: '服务器管理', icon: Server },
-  { id: 'deployments', label: '部署', icon: Rocket },
   { id: 'zentaoBugs', label: '禅道', icon: ZentaoMark },
+  { id: 'gitRepositories', label: 'Git 仓库', icon: GitBranch },
   { id: 'codeReviews', label: '代码评审', icon: ScanSearch },
+  {
+    id: 'automationCases',
+    label: '自动化用例',
+    icon: WandSparkles,
+  },
   {
     id: 'testEnvironments',
     label: '测试环境',
     icon: FlaskConical,
   },
+  { id: 'deployments', label: '部署', icon: Rocket },
+  { id: 'jenkins', label: 'Jenkins', icon: Workflow },
+  { id: 'servers', label: '服务器管理', icon: Server },
+  { id: 'databases', label: '数据库', icon: Database },
 ]
 const resourceNavigation: NavigationItem[] = [
   { id: 'websites', label: '网址', icon: Globe2 },
@@ -599,12 +836,193 @@ const navigationModeOptions: Array<{
   { value: 'normal', label: '正常模式' },
   { value: 'accordion', label: '手风琴模式' },
 ]
-const databaseStatusText = computed(() => {
-  if (databaseStatus.value === 'connected') return '已连接'
-  if (databaseStatus.value === 'disconnected') return '数据库连接失败'
-  if (databaseStatus.value === 'offline') return '服务未启动'
-  return '检测中'
+const settingsNavigation: SettingsNavigationGroup[] = [
+  {
+    id: 'personal',
+    label: '个人',
+    items: [
+      {
+        id: 'general',
+        label: '通用',
+        description: '启动、侧边栏与密码库',
+        icon: Settings,
+      },
+      {
+        id: 'security',
+        label: '账号安全',
+        description: '登录密码与账号保护',
+        icon: ShieldCheck,
+      },
+      {
+        id: 'appearance',
+        label: '外观',
+        description: '主题、字体、导航与屏保',
+        icon: Palette,
+      },
+      {
+        id: 'shortcuts',
+        label: '快捷键',
+        description: '全局搜索热键与双击 Shift',
+        icon: Keyboard,
+      },
+      {
+        id: 'assistant',
+        label: 'AI 助手',
+        description: '执行引擎、昵称与头像',
+        icon: CodexMark,
+      },
+    ],
+  },
+  {
+    id: 'integrations',
+    label: '集成',
+    items: [
+      {
+        id: 'integrations',
+        label: '数据与集成',
+        description: 'Codex、CC Switch 与输入法',
+        icon: Boxes,
+      },
+    ],
+  },
+  {
+    id: 'system',
+    label: '系统',
+    items: [
+      {
+        id: 'services',
+        label: '服务监控',
+        description: '运行状态、版本与启动时间',
+        icon: Server,
+      },
+      {
+        id: 'storage',
+        label: '存储空间',
+        description: '容量、缓存与大文件清理',
+        icon: HardDrive,
+      },
+      {
+        id: 'about',
+        label: '版本与设计',
+        description: '产品版本与界面规范',
+        icon: Info,
+      },
+    ],
+  },
+]
+const settingsSectionMeta: Record<
+  SettingsSection,
+  { title: string; description: string }
+> = {
+  general: {
+    title: '通用',
+    description: '管理启动行为、导航密度和密码库安全周期。',
+  },
+  security: {
+    title: '账号安全',
+    description: '修改登录密码并管理账号安全状态。',
+  },
+  appearance: {
+    title: '外观',
+    description: '调整颜色、字体、导航和休息屏保。',
+  },
+  shortcuts: {
+    title: '快捷键',
+    description: '设置全局搜索热键和双击 Shift 行为。',
+  },
+  assistant: {
+    title: 'AI 助手',
+    description: '选择 AI 执行引擎，并自定义工作区显示的名称与图标。',
+  },
+  integrations: {
+    title: '数据与集成',
+    description: '查看本地开发工具和输入法的连接状态。',
+  },
+  services: {
+    title: '服务监控',
+    description: '查看本地服务是否运行、当前版本和最近启动时间。',
+  },
+  storage: {
+    title: '存储空间',
+    description: '检查磁盘容量、可清理缓存和大文件。',
+  },
+  about: {
+    title: '版本与设计',
+    description: '查看产品版本、设计规范和界面基础规则。',
+  },
+}
+const filteredSettingsNavigation = computed(() => {
+  const keyword = settingsSearchQuery.value
+    .trim()
+    .toLocaleLowerCase('zh-CN')
+  if (!keyword) return settingsNavigation
+  return settingsNavigation
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        `${group.label} ${item.label} ${item.description}`
+          .toLocaleLowerCase('zh-CN')
+          .includes(keyword),
+      ),
+    }))
+    .filter((group) => group.items.length > 0)
 })
+const activeSettingsMeta = computed(
+  () => settingsSectionMeta[settingsSection.value],
+)
+const globalSearchShortcutDisplay = computed(() =>
+  globalSearchShortcutLabel(
+    globalSearchShortcut.value,
+    window.workCoveDesktop?.platform ?? '',
+  ),
+)
+const runningSystemServiceCount = computed(
+  () =>
+    systemServices.value.filter(
+      (service) => service.status === 'UP',
+    ).length,
+)
+const systemServicesSummary = computed(() => {
+  if (systemServicesLoading.value && !systemServices.value.length) {
+    return '正在检测本地服务'
+  }
+  return `${runningSystemServiceCount.value}/${systemServices.value.length} 个服务运行中`
+})
+
+function systemServiceVersionLabel(service: SystemServiceStatus) {
+  if (service.status !== 'UP') return '未运行'
+  if (!service.version.trim()) return '未记录'
+  return service.releaseCode
+    ? `${service.version} · ${service.releaseCode}`
+    : service.version
+}
+
+function formatSystemServiceStartedAt(service: SystemServiceStatus) {
+  if (service.status !== 'UP') return '未启动'
+  if (!service.startedAt) return '未记录'
+  const startedAt = new Date(service.startedAt)
+  if (Number.isNaN(startedAt.getTime())) return '未记录'
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(startedAt)
+}
+
+function formatSystemServicesCheckedAt() {
+  if (!systemServicesCheckedAt.value) return '尚未检查'
+  const checkedAt = new Date(systemServicesCheckedAt.value)
+  if (Number.isNaN(checkedAt.getTime())) return '尚未检查'
+  return `${new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(checkedAt)} 更新`
+}
 
 const sogouStatus = computed<LocalIntegrationStatus>(() => {
   if (activityStore.sogou.loading) return 'checking'
@@ -632,12 +1050,6 @@ const sogouDetail = computed(() => {
   }
   return '全系统字数与速度来源；不可用时自动回退到页面内计数'
 })
-const databaseStatusClass = computed(() => ({
-  'setting-status--success': databaseStatus.value === 'connected',
-  'setting-status--neutral':
-    databaseStatus.value === 'checking' ||
-    databaseStatus.value === 'offline',
-}))
 const codexStatusText = computed(() =>
   localIntegrationStatusText(codexStatus.value),
 )
@@ -699,6 +1111,11 @@ const viewMeta: Record<
     label: '部署',
     description: '保存部署脚本，在研发服务器上执行并查看运行结果。',
   },
+  jenkins: {
+    label: 'Jenkins',
+    description:
+      '连接 Jenkins 项目，填写动态参数并查看构建进度、记录和日志。',
+  },
   zentaoBugs: {
     label: '禅道',
     description:
@@ -708,6 +1125,11 @@ const viewMeta: Record<
     label: '代码评审',
     description:
       '选择组员分支，由 Codex 先做异常初审，仅人工处理风险项和修改要求。',
+  },
+  automationCases: {
+    label: '自动化用例',
+    description:
+      '配置自动化项目工作目录，并为 Web 和接口自动化选择 Git 仓库与固定开发分支。',
   },
   testEnvironments: {
     label: '测试环境',
@@ -786,13 +1208,18 @@ const titlebarTimeLabel = computed(() =>
     hour12: false,
   }).format(now.value),
 )
-const titlebarDateLabel = computed(() =>
-  new Intl.DateTimeFormat('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    weekday: 'short',
-  }).format(now.value),
-)
+const titlebarDateLabel = computed(() => {
+  const weekdays = [
+    '周日',
+    '周一',
+    '周二',
+    '周三',
+    '周四',
+    '周五',
+    '周六',
+  ]
+  return `${now.value.getMonth() + 1}月${now.value.getDate()}日 ${weekdays[now.value.getDay()]}`
+})
 const titlebarDateTime = computed(() =>
   new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
@@ -897,8 +1324,10 @@ const viewSearchIcons: Record<ViewId, Component> = {
   gitRepositories: GitBranch,
   databases: Database,
   deployments: Rocket,
+  jenkins: Workflow,
   zentaoBugs: ZentaoMark,
   codeReviews: ScanSearch,
+  automationCases: WandSparkles,
   testEnvironments: FlaskConical,
   servers: Server,
   tasks: ListTodo,
@@ -929,6 +1358,35 @@ const searchHistoryIcons: Record<GlobalSearchKind, Component> = {
   codeReview: ScanSearch,
   testEnvironment: FlaskConical,
   server: Server,
+  mail: Mail,
+}
+
+function searchHistoryIconUrls(entry: SearchHistoryEntry) {
+  if (entry.workspaceId !== workspaceStore.activeWorkspaceId) return []
+  if (entry.kind === 'application') {
+    const application = shortcutStore.applications.find(
+      (item) => item.id === entry.targetId,
+    )
+    return application ? shortcutIconUrls(application) : []
+  }
+  if (entry.kind === 'website') {
+    const website = shortcutStore.websites.find(
+      (item) => item.id === entry.targetId,
+    )
+    return website ? shortcutIconUrls(website) : []
+  }
+  if (entry.kind === 'database') {
+    const connection = databaseStore.connections.find(
+      (item) => String(item.id) === entry.targetId,
+    )
+    if (!connection) return []
+    return [
+      connection.type === 'CLICKHOUSE'
+        ? clickhouseIcon
+        : mysqlIcon,
+    ]
+  }
+  return []
 }
 
 const visibleSearchHistory = computed(() =>
@@ -939,6 +1397,17 @@ const visibleSearchHistory = computed(() =>
     )
     .slice(0, 30),
 )
+
+function mailSearchTime(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
 
 const searchResults = computed<GlobalSearchResult[]>(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase('zh-CN')
@@ -984,6 +1453,7 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
       title: website.name,
       subtitle: `${website.category} · ${website.url}`,
       icon: Globe2,
+      iconUrls: shortcutIconUrls(website),
     }))
 
   const applications = shortcutStore.applications
@@ -999,6 +1469,7 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
       title: application.name,
       subtitle: application.path,
       icon: AppWindow,
+      iconUrls: shortcutIconUrls(application),
     }))
 
   const workTasks = workspaceTasks.value
@@ -1018,7 +1489,7 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
       targetId: String(task.id),
       targetView: 'tasks',
       group: '任务',
-      title: task.title,
+      title: workTaskListSummary(task),
       subtitle: `${task.project} · ${taskExecutionLabel(task)}`,
       icon: Check,
     }))
@@ -1070,11 +1541,12 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
 
   const codexSessions = codexStore.sessions
     .filter((item) => item.workspaceId === workspaceId)
+    .filter((item) => !item.archived)
     .filter((item) =>
       matches(
         item.title,
         item.cwd,
-        item.tasks.map((task) => task.displayPrompt || task.prompt).join(' '),
+        item.tasks.map((task) => codexTaskDisplayText(task)).join(' '),
       ),
     )
     .slice(0, 3)
@@ -1154,6 +1626,11 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
       title: connection.name,
       subtitle: `${connection.type} · ${connection.host}:${connection.port}/${connection.databaseName}`,
       icon: Database,
+      iconUrls: [
+        connection.type === 'CLICKHOUSE'
+          ? clickhouseIcon
+          : mysqlIcon,
+      ],
     }))
 
   const testEnvironments = testEnvironmentStore.environments
@@ -1210,7 +1687,9 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
         bug.title,
         bug.productName,
         bug.projectName,
+        bug.openedBy,
         bug.assignedTo,
+        bug.resolvedBy,
       ),
     )
     .slice(0, 3)
@@ -1224,6 +1703,27 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
       subtitle: `${bug.productName || bug.projectName || '未分类'} · ${bug.assignedTo || '未指派'}`,
       icon: Bug,
     }))
+
+  const mail = mailSearchResults.value.map<GlobalSearchResult>(
+    (message) => ({
+      key: `mail:${message.accountId}:${message.folderPath}:${message.uid}`,
+      kind: 'mail',
+      targetId: `${message.accountId}:${message.folderPath}:${message.uid}`,
+      targetView: 'mail',
+      group: '邮件',
+      title: message.subject.trim() || '(无主题)',
+      subtitle: [
+        message.accountName || message.accountEmail,
+        message.fromName || message.fromAddress || '未知发件人',
+        message.folderPath,
+        mailSearchTime(message.receivedAt),
+      ].join(' · '),
+      icon: Mail,
+      mailAccountId: message.accountId,
+      mailFolderPath: message.folderPath,
+      mailUid: message.uid,
+    }),
+  )
 
   const codeReviews = codeReviewStore.records
     .filter((review) => review.workspaceId === workspaceId)
@@ -1294,6 +1794,7 @@ const searchResults = computed<GlobalSearchResult[]>(() => {
     ...testEnvironments,
     ...deployments,
     ...bugs,
+    ...mail,
     ...codeReviews,
     ...servers,
   ]
@@ -1333,6 +1834,42 @@ function scheduleWorkFileSearch() {
   }, 180)
 }
 
+function scheduleMailSearch() {
+  const sequence = ++mailSearchSequence
+  if (mailSearchTimer !== null) {
+    window.clearTimeout(mailSearchTimer)
+    mailSearchTimer = null
+  }
+  mailSearchResults.value = []
+  const query = searchQuery.value.trim()
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (!query || !workspaceId) {
+    mailSearchLoading.value = false
+    return
+  }
+  mailSearchLoading.value = true
+  mailSearchTimer = window.setTimeout(async () => {
+    try {
+      const results = await searchMailMessages({
+        workspaceId,
+        query,
+        limit: 8,
+      })
+      if (sequence === mailSearchSequence) {
+        mailSearchResults.value = results
+      }
+    } catch {
+      if (sequence === mailSearchSequence) {
+        mailSearchResults.value = []
+      }
+    } finally {
+      if (sequence === mailSearchSequence) {
+        mailSearchLoading.value = false
+      }
+    }
+  }, 260)
+}
+
 const todayWellnessDate = computed(() => localDateKey(now.value))
 const activeWorkToday = computed(() => {
   const active = wellnessStore.data.activeWork
@@ -1370,7 +1907,14 @@ const clockOutConfirmOpen = ref(false)
 let toastTimer: number | null = null
 let notificationPollTimer: number | null = null
 let mailNotificationPollTimer: number | null = null
+let systemServicesTimer: number | null = null
 let dayClockTimer: number | null = null
+let titlebarClockTimer: number | null = null
+let zentaoPlanTimer: number | null = null
+let zentaoPlanAdvancing = false
+let zentaoPlanAdvanceStartedAt = 0
+const zentaoPlanResolutionRetryAt = new Map<number, number>()
+const autoRetriedPlanTestRuns = new Set<string>()
 let notificationRequestInFlight = false
 let notificationGeneration = 0
 let mailNotificationCheckInFlight = false
@@ -1378,6 +1922,9 @@ let mailNotificationGeneration = 0
 let workbenchOwnerEmail = ''
 
 const MAIL_NOTIFICATION_POLL_MS = 120_000
+const ZENTAO_PLAN_TICK_MS = 2_000
+const ZENTAO_PLAN_STALE_IDLE_ADVANCE_MS = 120_000
+const ZENTAO_PLAN_STALE_RUN_ADVANCE_MS = 15 * 60_000
 
 function notify(message: string) {
   toastMessage.value = message
@@ -1415,6 +1962,10 @@ function requestClockOutFromFooter() {
   syncWellnessClock()
   if (!activeWorkToday.value) {
     notify('当前没有进行中的上下班记录，请先完成上班打卡')
+    return
+  }
+  if (!clockOutConfirmation.value.early) {
+    clockOutFromFooter()
     return
   }
   clockOutConfirmOpen.value = true
@@ -1539,6 +2090,7 @@ function handleVisibilityChange() {
   if (document.visibilityState !== 'visible') return
   void refreshUnreadNotifications()
   void refreshMailNotifications()
+  void advanceZentaoPlan()
 }
 
 async function refreshUnreadNotifications() {
@@ -1762,6 +2314,11 @@ function restoreUserWorkbench(email: string) {
   navigationMode.value = settings?.navigationMode ?? 'normal'
   vaultUnlockMinutes.value =
     settings?.vaultUnlockMinutes ?? DEFAULT_VAULT_UNLOCK_MINUTES
+  globalSearchShortcut.value = normalizeGlobalSearchShortcut(
+    settings?.globalSearchShortcut ?? DEFAULT_GLOBAL_SEARCH_SHORTCUT,
+  )
+  doubleShiftSearchEnabled.value =
+    settings?.doubleShiftSearchEnabled ?? true
   codexDisplayName.value =
     settings?.codexName ?? DEFAULT_CODEX_ASSISTANT_NAME
   codexIconDataUrl.value = settings?.codexIconDataUrl ?? null
@@ -1779,6 +2336,8 @@ function restoreUserWorkbench(email: string) {
       compactSidebar: compactSidebar.value,
       navigationMode: navigationMode.value,
       vaultUnlockMinutes: vaultUnlockMinutes.value,
+      globalSearchShortcut: globalSearchShortcut.value,
+      doubleShiftSearchEnabled: doubleShiftSearchEnabled.value,
       codexName: codexDisplayName.value,
       codexIconDataUrl: codexIconDataUrl.value,
     })
@@ -1801,6 +2360,8 @@ function persistUserWorkbenchSettings() {
     compactSidebar: compactSidebar.value,
     navigationMode: navigationMode.value,
     vaultUnlockMinutes: vaultUnlockMinutes.value,
+    globalSearchShortcut: globalSearchShortcut.value,
+    doubleShiftSearchEnabled: doubleShiftSearchEnabled.value,
     codexName: codexDisplayName.value,
     codexIconDataUrl: codexIconDataUrl.value,
   })
@@ -1820,7 +2381,6 @@ function toggleTask(id: number) {
   if (!task) return
 
   task.done = !task.done
-  task.executionStatus = task.done ? 'completed' : 'todo'
   task.updatedAt = new Date().toISOString()
   persistUserWorkbench()
 }
@@ -2095,6 +2655,23 @@ function setNavigationMode(mode: NavigationMode) {
   normalizeAccordionNavigation()
 }
 
+function selectSettingsSection(section: SettingsSection) {
+  settingsSection.value = section
+  void nextTick(() => {
+    settingsContent.value?.scrollIntoView({ block: 'start' })
+  })
+}
+
+function openAccountSecuritySettings() {
+  selectView('settings')
+  selectSettingsSection('security')
+}
+
+function openAssistantSettings() {
+  selectView('settings')
+  selectSettingsSection('assistant')
+}
+
 function setVaultUnlockMinutes(value: string) {
   vaultUnlockMinutes.value = normalizeVaultUnlockMinutes(value)
 }
@@ -2106,17 +2683,131 @@ function solveZentaoBug(bug: ZentaoBug) {
   )
 }
 
+function continueManualZentaoBug(payload: {
+  bug: ZentaoBug
+  opinion: string
+  attachments: CodexTaskAttachment[]
+}) {
+  const existingSession = codexStore.sessions
+    .filter(
+      (item) =>
+        item.workspaceId === workspaceStore.activeWorkspaceId &&
+        item.tasks.some(
+          (task) =>
+            task.zentaoBugId === payload.bug.id ||
+            task.zentaoBugIds?.includes(payload.bug.id),
+        ),
+    )
+    .sort(
+      (left, right) =>
+        new Date(right.updatedAt).getTime() -
+        new Date(left.updatedAt).getTime(),
+    )[0]
+  if (existingSession) {
+    codexStore.selectSession(existingSession.id)
+  }
+  const prompt = zentaoManualReviewPrompt(payload.bug, payload.opinion)
+  zentaoStore.requestCodexPrefill(
+    [payload.bug.id],
+    prompt,
+    [payload.bug],
+    {
+      displayPrompt: [
+        `Bug #${payload.bug.remoteId}：${payload.bug.title}`,
+        '人工复核意见：',
+        payload.opinion.trim(),
+      ].join('\n'),
+      attachments: payload.attachments,
+    },
+  )
+  selectView('codex')
+}
+
 function testZentaoBug(bug: ZentaoBug) {
   testEnvironmentPickerBug.value = bug
+}
+
+async function developZentaoAutomationCase(bug: ZentaoBug) {
+  const activeTask = codexStore.sessions
+    .filter(
+      (session) =>
+        session.workspaceId === workspaceStore.activeWorkspaceId,
+    )
+    .flatMap((session) =>
+      session.tasks
+        .filter(
+          (task) =>
+            task.zentaoAutomationCase?.bugId === bug.id &&
+            (task.status === 'running' || task.status === 'queued'),
+        )
+        .map((task) => ({ session, task })),
+    )[0]
+  if (activeTask) {
+    openCodexSession(activeTask.session.id)
+    notify(`Bug #${bug.remoteId} 的自动化用例任务正在执行`)
+    return
+  }
+
+  try {
+    const settings = await getAutomationCaseSettings()
+    if (!settings.complete) {
+      openAssistantSettings()
+      notify('请先补全 Web 与接口自动化仓库配置')
+      return
+    }
+    const session = codexStore.createSession(
+      workspaceStore.activeWorkspaceId,
+      settings.workspacePath,
+      `自动化用例 · Bug #${bug.remoteId}`,
+    )
+    codexMounted.value = true
+    const projectName =
+      settings.workspacePath
+        .split(/[\\/]/)
+        .filter(Boolean)
+        .at(-1) || '自动化用例'
+    codexStore.requestPrefill(
+      workspaceStore.activeWorkspaceId,
+      settings.workspacePath,
+      zentaoAutomationCasePrompt(bug, settings),
+      {
+        sessionId: session.id,
+        autoSend: true,
+        accessMode: 'workspace',
+        displayPrompt: `开发自动化用例：Bug #${bug.remoteId} · ${bug.title}`,
+        automationCase: {
+          bugId: bug.id,
+          bugRemoteId: bug.remoteId,
+          bugTitle: bug.title,
+          workspacePath: settings.workspacePath,
+          projectName,
+        },
+      },
+    )
+    selectView('codex')
+    notify(`已开始自动判断并开发 Bug #${bug.remoteId} 的自动化用例`)
+  } catch (error) {
+    notify(
+      error instanceof Error
+        ? error.message
+        : '无法启动自动化用例开发任务',
+    )
+  }
 }
 
 function repairFailedZentaoTest(payload: {
   bug: ZentaoBug
   result: ZentaoTestResult
 }) {
+  const prompt = zentaoTestRepairPrompt(payload.bug, payload.result)
   zentaoStore.requestCodexPrefill(
     [payload.bug.id],
-    zentaoTestRepairPrompt(payload.bug, payload.result),
+    prompt,
+    [payload.bug],
+    {
+      displayPrompt:
+        `修复测试未通过：Bug #${payload.bug.remoteId}`,
+    },
   )
   selectView('codex')
 }
@@ -2128,6 +2819,9 @@ function openZentaoBugFromCodex(payload: {
   zentaoBugOpenRequest.value = {
     ...payload,
     nonce: Date.now() + Math.random(),
+    searchText: payload.remoteId,
+    filter: 'all',
+    openDetails: true,
   }
   selectView('zentaoBugs')
 }
@@ -2149,11 +2843,6 @@ async function startZentaoTest(
   if (!bug || testEnvironmentLaunching.value) return
   testEnvironmentLaunching.value = true
   try {
-    const credentials =
-      await testEnvironmentStore.credentials(
-        environment.id,
-        workspaceStore.activeWorkspaceId,
-      )
     const run = await prepareZentaoTestRun(
       bug.id,
       workspaceStore.activeWorkspaceId,
@@ -2163,8 +2852,7 @@ async function startZentaoTest(
       run.runId,
       run.evidenceDirectory,
       environment,
-      credentials.username,
-      credentials.password,
+      { bug },
     )
     testEnvironmentPickerBug.value = null
     selectView('codex')
@@ -2189,8 +2877,1975 @@ function solveZentaoBugs(bugs: ZentaoBug[], plan: string) {
   zentaoStore.requestCodexPrefill(
     bugs.map((bug) => bug.id),
     plan,
+    bugs,
+    {
+      displayPrompt:
+        bugs.length === 1
+          ? `Bug #${bugs[0].remoteId}：${bugs[0].title}`
+          : `一次性处理 ${bugs.length} 个禅道 Bug`,
+    },
   )
   selectView('codex')
+}
+
+function availablePlanProjects() {
+  return codexProjectsForWorkspace(
+    codexStore.sessions,
+    workspaceStore.activeWorkspaceId,
+  )
+}
+
+function planProjects(run: ZentaoPlanRun | null = null) {
+  if (run?.projects?.length) {
+    return run.projects.map((project) => ({ ...project }))
+  }
+  const projectIds = run?.projectIds?.length
+    ? run.projectIds
+    : zentaoPlanStore.config.projectIds
+  const projects = availablePlanProjects()
+  return projectIds.flatMap((projectId) => {
+    const project = projects.find((item) => item.id === projectId)
+    return project ? [project] : []
+  })
+}
+
+function requirePlanProjects(run: ZentaoPlanRun | null = null) {
+  const projects = planProjects(run)
+  if (projects.length === 0) {
+    throw new Error('计划模式没有可用的 Codex 项目')
+  }
+  return projects
+}
+
+function planDeployments(run: ZentaoPlanRun | null = null) {
+  const deploymentIds = run?.deploymentIds?.length
+    ? run.deploymentIds
+    : zentaoPlanStore.config.deploymentIds
+  const deployments = deploymentStore.deployments.filter(
+    (deployment) =>
+      deployment.workspaceId === workspaceStore.activeWorkspaceId,
+  )
+  return deploymentIds.flatMap((deploymentId) => {
+    const deployment = deployments.find(
+      (item) => item.id === deploymentId,
+    )
+    return deployment ? [deployment] : []
+  })
+}
+
+function planDeploymentReferences(
+  deployments: DeploymentConfig[],
+): ZentaoPlanDeployment[] {
+  return deployments.map((deployment) => ({
+    id: deployment.id,
+    name: deployment.name,
+    serverName: deployment.serverName,
+  }))
+}
+
+function requirePrimaryPlanProject(projects: ZentaoPlanProject[]) {
+  const project = projects[0]
+  if (!project) {
+    throw new Error('计划模式没有可用的主 Codex 项目')
+  }
+  return project
+}
+
+async function resumeZentaoPlanVerification(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+) {
+  if (canMarkZentaoBugResolved(bug)) {
+    const resolved = await zentaoStore.markBugResolved(bug.id)
+    zentaoPlanStore.log(
+      'success',
+      `Bug #${bug.remoteId} 已存在通过的测试结果和验证备注，直接标记为平台已完成`,
+    )
+    await finishPlanDelivery(run, resolved)
+    return
+  }
+  const resumedRun: ZentaoPlanRun = {
+    ...run,
+    stage: 'starting-test',
+    resumeStage: null,
+    taskId: '',
+    testRunId: '',
+    repairTaskId: '',
+    error: '',
+  }
+  zentaoPlanStore.updateRun(resumedRun)
+  zentaoPlanStore.log(
+    'info',
+    `Bug #${bug.remoteId} 当前为待验证状态，跳过修复并先部署最新构建再验证`,
+  )
+  await deployPlanTestEnvironment(resumedRun, bug)
+}
+
+async function restartZentaoPlan() {
+  const previousRun = zentaoPlanStore.run
+  if (!previousRun) {
+    notify('当前没有可重新执行的计划任务')
+    return
+  }
+  const bug = planBug(previousRun)
+  const projects = planProjects(previousRun)
+  if (!bug) {
+    notify(`未找到 Bug #${previousRun.remoteId}`)
+    return
+  }
+  if (projects.length === 0) {
+    notify('当前计划任务没有可用的 Codex 项目')
+    return
+  }
+  const resumeStage = zentaoPlanResumeStage(previousRun, bug)
+  if (resumeStage === 'verifying') {
+    const verify = planTask(previousRun, 'verify')
+    if (
+      !verify ||
+      verify.task.status === 'failed' ||
+      verify.task.status === 'interrupted'
+    ) {
+      const retryRun: ZentaoPlanRun = {
+        ...previousRun,
+        stage: 'verifying',
+        resumeStage: null,
+        taskId: 'pending',
+        error: '',
+      }
+      zentaoPlanStore.updateRun(retryRun)
+      zentaoPlanStore.log(
+        'warning',
+        `Bug #${bug.remoteId} 上一轮验证任务已${
+          verify?.task.status === 'interrupted' ? '中断' : '失败'
+        }，重新发起验证`,
+      )
+      notify(`Bug #${bug.remoteId} 正在重新发起确认 Bug 验证`)
+      startPlanCodexTask(
+        retryRun,
+        'verify',
+        zentaoPlanVerificationPrompt(bug, projects),
+        `计划模式验证 Bug #${bug.remoteId}`,
+        projects,
+      )
+      return
+    }
+  }
+  if (resumeStage === 'waiting-repair') {
+    const repair = planTask(previousRun, 'repair')
+    if (
+      repair &&
+      (repair.task.status === 'failed' ||
+        repair.task.status === 'interrupted')
+    ) {
+      const testResult = zentaoTestStore.results.find(
+        (result) => result.runId === previousRun.testRunId,
+      )
+      if (!testResult) {
+        notify('找不到本轮测试结果，无法重新发起自动修复')
+        return
+      }
+      const retryRun: ZentaoPlanRun = {
+        ...previousRun,
+        stage: 'waiting-repair',
+        resumeStage: null,
+        taskId: 'pending',
+        repairTaskId: '',
+        error: '',
+      }
+      zentaoPlanStore.updateRun(retryRun)
+      zentaoPlanStore.log(
+        'warning',
+        `Bug #${bug.remoteId} 上一轮自动修复任务已${
+          repair.task.status === 'interrupted' ? '中断' : '失败'
+        }，重新发起修复`,
+      )
+      notify(`Bug #${bug.remoteId} 正在重新发起自动修复`)
+      await startPlanRepair(retryRun, bug, testResult)
+      return
+    }
+  }
+  if (resumeStage === 'testing') {
+    const testing = planTask(previousRun, 'test')
+    const testResult = zentaoTestStore.results.find(
+      (result) => result.runId === previousRun.testRunId,
+    )
+    if (
+      !testResult &&
+      (!testing ||
+        testing.task.status === 'failed' ||
+        testing.task.status === 'interrupted')
+    ) {
+      const retryRun: ZentaoPlanRun = {
+        ...previousRun,
+        stage: 'testing',
+        resumeStage: null,
+        taskId: 'pending',
+        testRunId: '',
+        repairTaskId: '',
+        error: '',
+      }
+      zentaoPlanStore.updateRun(retryRun)
+      zentaoPlanStore.log(
+        'warning',
+        `Bug #${bug.remoteId} 上一轮测试任务已${
+          testing?.task.status === 'interrupted' ? '中断' : '失败'
+        }，重新发起测试`,
+      )
+      notify(`Bug #${bug.remoteId} 正在重新发起测试`)
+      await startPlanTest(retryRun, bug, true)
+      return
+    }
+  }
+  const resumedRun: ZentaoPlanRun = {
+    ...previousRun,
+    stage: resumeStage,
+    resumeStage: null,
+    error: '',
+  }
+  zentaoPlanStore.updateRun(resumedRun)
+  zentaoPlanStore.log(
+    'info',
+    `Bug #${bug.remoteId} 从暂停阶段继续，不新建执行记录`,
+  )
+  notify(
+    `已从暂停位置继续 Bug #${bug.remoteId}，不会重复执行前序阶段`,
+  )
+  await advanceZentaoPlan()
+}
+
+function planTaskContext(
+  run: ZentaoPlanRun,
+  stage: ZentaoPlanTaskContext['stage'],
+  projects: ZentaoPlanProject[],
+): ZentaoPlanTaskContext {
+  const primary = requirePrimaryPlanProject(projects)
+  return {
+    runId: run.id,
+    bugId: run.bugId,
+    remoteId: run.remoteId,
+    title: run.title,
+    stage,
+    attempt: run.attempt,
+    projectId: primary.id,
+    projectIds: projects.map((project) => project.id),
+    projects: projects.map((project) => ({ ...project })),
+  }
+}
+
+function setPlanRunStage(
+  run: ZentaoPlanRun,
+  stage: ZentaoPlanStage,
+) {
+  zentaoPlanStore.updateRun({
+    ...run,
+    stage,
+    updatedAt: new Date().toISOString(),
+  })
+}
+
+function ensurePlanSession(
+  run: ZentaoPlanRun,
+  primary: ZentaoPlanProject,
+) {
+  const current = run.sessionId
+    ? codexStore.sessions.find(
+        (session) =>
+          session.id === run.sessionId &&
+          session.workspaceId === workspaceStore.activeWorkspaceId,
+      )
+    : null
+  if (current) {
+    if (current.archived) codexStore.unarchiveSession(current.id)
+    return current.id
+  }
+
+  const reusableId = reusableZentaoPlanSessionId(
+    codexStore.sessions,
+    workspaceStore.activeWorkspaceId,
+    run.bugId,
+    run.remoteId,
+  )
+  const reusable = reusableId
+    ? codexStore.sessions.find(
+        (session) =>
+          session.id === reusableId,
+      )
+    : null
+  if (reusable) {
+    if (reusable.archived) codexStore.unarchiveSession(reusable.id)
+    zentaoPlanStore.updateRun({
+      ...run,
+      sessionId: reusable.id,
+    })
+    return reusable.id
+  }
+
+  const session = codexStore.createSession(
+    workspaceStore.activeWorkspaceId,
+    primary.path,
+    `计划模式 · Bug #${run.remoteId}`,
+  )
+  zentaoPlanStore.updateRun({
+    ...run,
+    sessionId: session.id,
+  })
+  return session.id
+}
+
+function startPlanCodexTask(
+  run: ZentaoPlanRun,
+  stage: 'verify' | 'solve' | 'commit',
+  prompt: string,
+  title: string,
+  projects: ZentaoPlanProject[],
+) {
+  const primary = requirePrimaryPlanProject(projects)
+  const sessionId = ensurePlanSession(run, primary)
+  codexMounted.value = true
+  const nextStage: ZentaoPlanStage =
+    stage === 'verify'
+      ? 'verifying'
+      : stage === 'solve'
+        ? 'solving'
+        : 'committing'
+  zentaoPlanStore.updateRun({
+    ...run,
+    stage: nextStage,
+    sessionId,
+    taskId: 'pending',
+    error: '',
+  })
+  codexStore.requestPrefill(
+    workspaceStore.activeWorkspaceId,
+    primary.path,
+    prompt,
+    {
+      autoSend: true,
+      sessionId,
+      planTask: planTaskContext(run, stage, projects),
+      codeReviewTitle: title,
+      displayPrompt: `Bug #${run.remoteId}：${run.title}`,
+    },
+  )
+}
+
+function planTestEnvironment() {
+  const environmentId =
+    zentaoPlanStore.config.testEnvironmentId
+  if (!environmentId) return null
+  return (
+    testEnvironmentStore.environments.find(
+      (environment) => environment.id === environmentId,
+    ) ?? null
+  )
+}
+
+async function deployPlanTestEnvironment(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+) {
+  const deployments = planDeployments(run)
+  if (deployments.length === 0) {
+    zentaoPlanStore.log(
+      'info',
+      `Bug #${bug.remoteId} 未选择部署脚本，将由 Codex 根据项目说明自行部署并验证`,
+    )
+    await startPlanTest(run, bug, true)
+    return
+  }
+  const recordedFiles = [
+    ...new Set(
+      run.relatedFiles
+        .map((file) => file.trim().replace(/\\/g, '/'))
+        .filter(Boolean),
+    ),
+  ]
+  const projects = requirePlanProjects(run)
+  const changedFiles = new Set<string>(recordedFiles)
+  const changedProjects = new Set<string>()
+  const repositoryPaths = new Set<string>()
+  for (const project of projects) {
+    if (project.path.startsWith('/')) {
+      repositoryPaths.add(project.path)
+    }
+  }
+  for (const deployment of deployments) {
+    for (const path of deploymentTriggerPaths(deployment)) {
+      if (path.startsWith('/') && !path.includes('*')) {
+        repositoryPaths.add(path)
+      }
+    }
+  }
+  for (const repositoryPath of repositoryPaths) {
+    try {
+      const status = await inspectGitRepository(repositoryPath)
+      if (status.changedFiles.length === 0) continue
+      changedProjects.add(status.name || status.rootPath)
+      for (const change of status.changedFiles) {
+        changedFiles.add(`${status.rootPath}/${change.path}`)
+        changedFiles.add(change.path)
+      }
+    } catch {
+      // The selected Codex project can be a parent directory containing
+      // multiple repositories, so not every inspected path is a Git root.
+    }
+  }
+  for (const project of projects) {
+    const projectFiles = recordedFiles.filter(
+      (file) =>
+        file.startsWith(`${project.path}/`) ||
+        (projects.length === 1 && !file.startsWith('/')),
+    )
+    if (projectFiles.length === 0) continue
+    changedProjects.add(project.name)
+    for (const file of projectFiles) {
+      changedFiles.add(file)
+      if (!file.startsWith('/')) {
+        changedFiles.add(`${project.path}/${file}`)
+      }
+    }
+  }
+  const matchedDeployments = deploymentsForPlanTest(
+    deployments,
+    [...changedFiles],
+  )
+  const skippedDeployments = deployments.filter(
+    (deployment) => !matchedDeployments.includes(deployment),
+  )
+  if (matchedDeployments.length === 0) {
+    throw new Error(
+      `代码改动未匹配任何部署配置：${[...changedFiles]
+        .slice(0, 8)
+        .join('、')}`,
+    )
+  }
+  if (changedFiles.size === 0) {
+    zentaoPlanStore.log(
+      'warning',
+      `Bug #${bug.remoteId} 未识别到明确代码改动，但测试前仍执行全部已选部署，避免使用旧测试环境`,
+    )
+  }
+  zentaoPlanStore.log(
+    'info',
+    `检测到改动项目：${[...changedProjects].join('、') || '实时工作区构建产物'}；匹配部署：${matchedDeployments
+      .map((deployment) => deployment.name)
+      .join('、')}`,
+  )
+  for (const deployment of skippedDeployments) {
+    zentaoPlanStore.log(
+      'info',
+      `跳过部署「${deployment.name}」：本次改动未涉及 ${deploymentTriggerPaths(
+        deployment,
+      ).join('、') || '其配置路径'}`,
+    )
+  }
+  setPlanRunStage(run, 'deploying')
+  zentaoPlanStore.log(
+    'info',
+    `Bug #${bug.remoteId} 第 ${run.attempt} 轮开始部署 ${matchedDeployments.length} 个受影响的测试环境任务`,
+  )
+
+  const result = await runZentaoPlanDeploymentBatch(
+    matchedDeployments,
+    (deploymentId) =>
+      deploymentStore.executeDeployment(deploymentId),
+    () =>
+      zentaoPlanStore.config.enabled &&
+      zentaoPlanStore.run?.stage === 'deploying',
+  )
+  for (const deploymentName of result.succeeded) {
+    zentaoPlanStore.log(
+      'success',
+      `测试环境部署「${deploymentName}」执行成功`,
+    )
+  }
+  if (!result.completed) return
+  await startPlanTest(run, bug)
+}
+
+function planBug(run: ZentaoPlanRun) {
+  return zentaoPlanBugForRun(run, zentaoStore.bugs)
+}
+
+function allPlanTasks() {
+  return codexStore.sessions.flatMap((session) =>
+    session.tasks.map((task) => ({ session, task })),
+  )
+}
+
+function planTask(
+  run: ZentaoPlanRun,
+  stage: ZentaoPlanTaskContext['stage'],
+) {
+  const tasks = allPlanTasks()
+  if (run.taskId && run.taskId !== 'pending') {
+    for (const entry of tasks) {
+      if (entry.task.id === run.taskId) return entry
+    }
+  }
+  const contextual = tasks
+    .filter(
+      (entry) =>
+        entry.task.zentaoPlanTask?.runId === run.id &&
+        entry.task.zentaoPlanTask.stage === stage,
+    )
+    .sort(
+      (left, right) =>
+        new Date(right.task.startedAt).getTime() -
+        new Date(left.task.startedAt).getTime(),
+    )[0]
+  if (contextual) return contextual
+
+  const planStage = planStageForTaskStage(stage)
+  const stageEvents = [...run.stageHistory]
+    .reverse()
+    .filter((event) => event.stage === planStage)
+  if (stageEvents.length === 0) {
+    stageEvents.push({
+      stage: planStage,
+      enteredAt: run.updatedAt,
+      taskId: run.taskId,
+      attempt: run.attempt,
+    })
+  }
+  const recovered = stageEvents
+    .map((event) =>
+      findZentaoPlanStageTask(
+        run,
+        event,
+        codexStore.sessions,
+        { allowPreviousTask: false },
+      ),
+    )
+    .find((task) => task !== null)
+  if (!recovered) return null
+  const session = codexStore.sessions.find((item) =>
+    item.tasks.some((task) => task.id === recovered.id),
+  )
+  return session ? { session, task: recovered } : null
+}
+
+function planStageForTaskStage(
+  stage: ZentaoPlanTaskContext['stage'],
+): ZentaoPlanStage {
+  if (stage === 'verify') return 'verifying'
+  if (stage === 'solve') return 'solving'
+  if (stage === 'repair') return 'waiting-repair'
+  if (stage === 'test') return 'testing'
+  return 'committing'
+}
+
+function planTaskKindForStage(
+  stage: ZentaoPlanStage,
+): ZentaoPlanTaskContext['stage'] | null {
+  if (stage === 'verifying') return 'verify'
+  if (stage === 'solving') return 'solve'
+  if (stage === 'waiting-repair') return 'repair'
+  if (stage === 'testing') return 'test'
+  if (stage === 'committing') return 'commit'
+  return null
+}
+
+const currentPlanTaskSignature = computed(() => {
+  const run = zentaoPlanStore.run
+  if (!run) return ''
+  const kind = planTaskKindForStage(run.stage)
+  if (!kind) return ''
+  const entry = planTask(run, kind)
+  return [
+    run.id,
+    run.stage,
+    run.taskId,
+    entry?.task.id ?? '',
+    entry?.task.status ?? '',
+    entry?.task.error ?? '',
+  ].join(':')
+})
+
+watch(currentPlanTaskSignature, () => {
+  const run = zentaoPlanStore.run
+  if (!run || run.stage === 'paused' || run.stage === 'failed') return
+  const kind = planTaskKindForStage(run.stage)
+  if (!kind) return
+  const entry = planTask(run, kind)
+  if (
+    !entry ||
+    (entry.task.status !== 'failed' &&
+      entry.task.status !== 'interrupted')
+  ) {
+    return
+  }
+  if (
+    run.taskId === 'pending' &&
+    Date.now() - new Date(run.updatedAt).getTime() < 30_000
+  ) {
+    return
+  }
+  const status =
+    entry.task.status === 'interrupted' ? '中断' : '失败'
+  if (
+    run.stage === 'testing' &&
+    !autoRetriedPlanTestRuns.has(run.id)
+  ) {
+    autoRetriedPlanTestRuns.add(run.id)
+    void retryFailedPlanTest(run, entry.task, status)
+    return
+  }
+  zentaoPlanStore.pause(
+    `计划任务${status}：${
+      entry.task.error.trim() || '未返回错误详情'
+    }`,
+  )
+})
+
+async function retryFailedPlanTest(
+  run: ZentaoPlanRun,
+  task: CodexTask,
+  status: string,
+) {
+  const bug = planBug(run)
+  if (!bug) {
+    zentaoPlanStore.pause(`计划任务${status}：未找到 Bug #${run.remoteId}`)
+    return
+  }
+  const retryRun: ZentaoPlanRun = {
+    ...run,
+    stage: 'testing',
+    resumeStage: null,
+    taskId: 'pending',
+    testRunId: '',
+    repairTaskId: '',
+    error: '',
+  }
+  zentaoPlanStore.updateRun(retryRun)
+  zentaoPlanStore.log(
+    'warning',
+    `Bug #${bug.remoteId} 的测试任务${status}：${
+      task.error.trim() || '未返回错误详情'
+    }；正在使用当前执行引擎自动重试`,
+  )
+  notify(`Bug #${bug.remoteId} 测试任务失败，正在自动重试`)
+  try {
+    await startPlanTest(retryRun, bug, true)
+  } catch (error) {
+    zentaoPlanStore.pause(
+      `自动重试测试失败：${
+        error instanceof Error ? error.message : '未知错误'
+      }`,
+    )
+  }
+}
+
+const automaticPlanReviewTaskSignature = computed(() => {
+  const tasks = allPlanTasks()
+  return codeReviewStore.records
+    .filter(
+      (record) =>
+        record.origin === 'zentao-plan' &&
+        record.workspaceId === workspaceStore.activeWorkspaceId,
+    )
+    .map((record) => {
+      const entry = tasks.find(
+        (item) =>
+          item.task.codeReviewId === record.id &&
+          item.task.codeReviewMode !== 'repair',
+      )
+      return [
+        record.id,
+        record.status,
+        record.codexTaskId,
+        entry?.task.id ?? '',
+        entry?.task.status ?? '',
+        entry?.task.response.length ?? 0,
+        entry?.task.error.length ?? 0,
+      ].join(':')
+    })
+    .join('|')
+})
+
+function syncAutomaticPlanReviewTasks() {
+  const tasks = allPlanTasks()
+  for (const record of codeReviewStore.records) {
+    if (
+      record.origin !== 'zentao-plan' ||
+      record.workspaceId !== workspaceStore.activeWorkspaceId
+    ) {
+      continue
+    }
+    const entry = tasks.find(
+      (item) =>
+        item.task.codeReviewId === record.id &&
+        item.task.codeReviewMode !== 'repair',
+    )
+    if (!entry) continue
+    const patch: Partial<typeof record> = {}
+    if (entry.task.id !== record.codexTaskId) {
+      patch.codexTaskId = entry.task.id
+      patch.codexSessionId = entry.session.id
+    }
+    if (
+      record.status === 'reviewing' &&
+      ['completed', 'failed', 'interrupted'].includes(
+        entry.task.status,
+      )
+    ) {
+      Object.assign(
+        patch,
+        codeReviewPatchFromTask(record, entry.task),
+      )
+    }
+    if (Object.keys(patch).length > 0) {
+      codeReviewStore.update(record.id, patch)
+    }
+  }
+}
+
+watch(
+  automaticPlanReviewTaskSignature,
+  syncAutomaticPlanReviewTasks,
+  { immediate: true },
+)
+
+async function startPlanTest(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+  deploymentHandledByCodex = false,
+) {
+  const environment = planTestEnvironment()
+  const projects = requirePlanProjects(run)
+  const primary = requirePrimaryPlanProject(projects)
+  const sessionId = ensurePlanSession(run, primary)
+  if (!environment) {
+    throw new Error('计划模式没有可用的测试环境')
+  }
+  const testRun = await prepareZentaoTestRun(
+    bug.id,
+    workspaceStore.activeWorkspaceId,
+  )
+  codexMounted.value = true
+  zentaoPlanStore.updateRun({
+    ...run,
+    stage: 'testing',
+    sessionId,
+    taskId: 'pending',
+    testRunId: testRun.runId,
+    repairTaskId: '',
+    error: '',
+  })
+  zentaoStore.requestCodexTest(
+    bug.id,
+    testRun.runId,
+    testRun.evidenceDirectory,
+    environment,
+    {
+      cwd: primary.path,
+      sessionId,
+      autoSend: true,
+      planTask: planTaskContext(
+        run,
+        'test',
+        projects,
+      ),
+      bug,
+      deploymentHandledByCodex,
+    },
+  )
+  zentaoPlanStore.log(
+    'info',
+    `Bug #${bug.remoteId} 第 ${run.attempt} 轮测试已启动`,
+  )
+}
+
+function codeDeliveryFailureReason(error: unknown) {
+  return error instanceof Error
+    ? error.message
+    : '未能识别或推送代码提交'
+}
+
+async function finishPlanAfterCodeDeliveryFailure(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+  error: unknown,
+) {
+  const reason = codeDeliveryFailureReason(error)
+  zentaoPlanStore.log(
+    'warning',
+    `代码提交未完成：${reason}。计划继续，请手动在对应仓库提交并 Push，或按提示修正后自行提交。`,
+  )
+  notify(
+    `代码提交未完成，计划继续：${presentZentaoPlanError(reason).summary}`,
+  )
+  await finishPlanDelivery(run, bug)
+}
+
+async function startPlanCommitWithoutBlocking(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+) {
+  try {
+    await startPlanCommit(run, bug)
+  } catch (error) {
+    await finishPlanAfterCodeDeliveryFailure(run, bug, error)
+  }
+}
+
+async function pushPlanCommitWithoutBlocking(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+) {
+  try {
+    await pushPlanCommit(run, bug)
+  } catch (error) {
+    await finishPlanAfterCodeDeliveryFailure(run, bug, error)
+  }
+}
+
+async function advancePlanTask(
+  run: ZentaoPlanRun,
+  stage: ZentaoPlanTaskContext['stage'],
+) {
+  const entry = planTask(run, stage)
+  if (!entry) {
+    const pendingSince = new Date(run.updatedAt).getTime()
+    const stale = Date.now() - pendingSince > 30_000
+    if (
+      run.taskId === 'pending' &&
+      stale
+    ) {
+      if (stage === 'commit') {
+        const bug = planBug(run)
+        if (bug) {
+          await finishPlanAfterCodeDeliveryFailure(
+            run,
+            bug,
+            new Error('Codex 提交任务未能在 30 秒内创建'),
+          )
+          return
+        }
+      }
+      throw new Error('Codex 计划任务未能在 30 秒内创建')
+    }
+    if (run.taskId !== 'pending' && stale) {
+      const bug = planBug(run)
+      const projects = planProjects(run)
+      if (bug && projects.length > 0 && stage === 'verify') {
+        zentaoPlanStore.log(
+          'warning',
+          `Bug #${bug.remoteId} 的原验证任务已丢失，正在重新发起验证`,
+        )
+        startPlanCodexTask(
+          run,
+          'verify',
+          zentaoPlanVerificationPrompt(bug, projects),
+          `计划模式重新验证 Bug #${bug.remoteId}`,
+          projects,
+        )
+        return
+      }
+      if (bug && projects.length > 0 && stage === 'solve') {
+        const verification = planTask(run, 'verify')
+        zentaoPlanStore.log(
+          'warning',
+          `Bug #${bug.remoteId} 的关联修复任务已丢失，正在重新发起修复`,
+        )
+        startPlanCodexTask(
+          run,
+          'solve',
+          zentaoPlanSolvePrompt(
+            bug,
+            projects,
+            verification?.task.response.trim().slice(-6_000) ||
+              'Bug 当前处于修复中，请基于当前工作区和已有修改继续完成修复。',
+          ),
+          `计划模式重新修复 Bug #${bug.remoteId}`,
+          projects,
+        )
+        return
+      }
+      throw new Error('计划关联的 Codex 任务已丢失，请点击“继续执行”重试')
+    }
+    return
+  }
+  if (entry.task.id !== run.taskId) {
+    zentaoPlanStore.updateRun({ ...run, taskId: entry.task.id })
+  }
+  if (
+    entry.task.status === 'queued' ||
+    entry.task.status === 'running'
+  ) {
+    return
+  }
+  if (
+    entry.task.status === 'failed' ||
+    entry.task.status === 'interrupted'
+  ) {
+    if (stage === 'commit') {
+      const bug = planBug(run)
+      if (bug) {
+        await finishPlanAfterCodeDeliveryFailure(
+          run,
+          bug,
+          new Error(entry.task.error || 'Codex 提交任务执行失败'),
+        )
+        return
+      }
+    }
+    throw new Error(
+      entry.task.error || 'Codex 计划任务执行失败',
+    )
+  }
+  if (entry.task.status !== 'completed') return
+
+  const bug = planBug(run)
+  if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+  const projects = requirePlanProjects(run)
+
+  if (stage === 'verify') {
+    const verdict = parseZentaoVerification(entry.task.response)
+    if (verdict === 'not-bug') {
+      await zentaoStore.markBugManualRequired(
+        bug.id,
+        'Codex 验证结论为非 Bug，等待人工确认处理方式和禅道解决原因。',
+      )
+      zentaoPlanStore.skipBug(
+        bug.id,
+        bug.remoteId,
+        'Codex 验证结论为非 Bug，已转待人工处理',
+        zentaoPlanBugProcessingSignature(bug),
+      )
+      zentaoPlanStore.log(
+        'warning',
+        `Bug #${bug.remoteId} 验证结论为非 Bug，已转待人工处理`,
+      )
+      zentaoPlanStore.clearRun()
+      return
+    }
+    if (verdict !== 'bug') {
+      await zentaoStore.markBugManualRequired(
+        bug.id,
+        verdict === 'need-human'
+          ? 'Codex 无法确认 Bug，需要人工判断。'
+          : 'Codex 没有返回可解析的验证结论，需要人工处理。',
+      )
+      throw new Error(
+        verdict === 'need-human'
+          ? 'Codex 无法确认 Bug，需要人工判断'
+          : 'Codex 没有返回可解析的 Bug 验证结论',
+      )
+    }
+    setPlanRunStage(run, 'confirming')
+    if (!bug.confirmed) {
+      await zentaoStore.confirmBug(bug.id)
+      zentaoPlanStore.log(
+        'success',
+        `Bug #${bug.remoteId} 已确认并更新禅道`,
+      )
+    }
+    const verificationEvidence =
+      entry.task.response.trim().slice(-6_000)
+    await zentaoStore.markBugFixing(bug.id)
+    startPlanCodexTask(
+      run,
+      'solve',
+      zentaoPlanSolvePrompt(
+        bug,
+        projects,
+        verificationEvidence,
+      ),
+      `计划模式修复 Bug #${bug.remoteId}`,
+      projects,
+    )
+    return
+  }
+
+  if (stage === 'solve') {
+    const relatedFiles = relatedFilesFromCodexTask(entry.task)
+    const solvedRun: ZentaoPlanRun = {
+      ...run,
+      relatedFiles: [
+        ...new Set([...run.relatedFiles, ...relatedFiles]),
+      ],
+    }
+    zentaoPlanStore.updateRun(solvedRun)
+    const resolution = extractZentaoResolution(
+      entry.task.response,
+      bug.remoteId,
+      false,
+    )
+    if (!resolution?.solution.trim() || !resolution.reason.trim()) {
+      throw new Error('Codex 没有返回可回写禅道的解决方案和定位原因')
+    }
+    setPlanRunStage(solvedRun, 'updating-resolution')
+    await zentaoStore.completeBugFix(bug.id, {
+      solution: resolution.solution.trim().slice(0, 4_000),
+      reason: resolution.reason.trim().slice(0, 4_000),
+    })
+    await zentaoStore.publishBugSolution(bug.id)
+    zentaoPlanStore.log(
+      'success',
+      `Bug #${bug.remoteId} 的修复备注已上传，进入待验证`,
+    )
+    await deployPlanTestEnvironment(solvedRun, bug)
+    return
+  }
+
+  if (stage === 'commit') {
+    await pushPlanCommitWithoutBlocking(run, bug)
+  }
+}
+
+async function pushPlanCommit(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+) {
+  const projects = requirePlanProjects(run)
+  setPlanRunStage(run, 'pushing')
+  const changes: Array<{
+    project: ZentaoPlanProject
+    status: GitRepositoryStatus
+    baseCommit: string
+  }> = []
+  for (const project of projects) {
+    const status = await inspectGitRepository(project.path)
+    const baseHash = run.commitBaseHashes[project.id]
+    if (!hasNewPlanCommit(baseHash, status.latestCommitHash)) {
+      continue
+    }
+    changes.push({
+      project,
+      status,
+      baseCommit: baseHash,
+    })
+  }
+  if (changes.length === 0) {
+    throw new Error('Codex 未创建可推送的本地提交')
+  }
+  if (!planCodeReviewEnabled(zentaoPlanStore.config)) {
+    zentaoPlanStore.log(
+      'info',
+      '计划模式已关闭代码评审，跳过提交后评审',
+    )
+  } else {
+    const reviewChanges =
+      await collectPlanReviewChanges(changes)
+    if (reviewChanges.length === 0) {
+      zentaoPlanStore.log(
+        'info',
+        '本轮没有产生实际代码差异，已跳过提交后代码评审',
+      )
+    } else {
+      try {
+        queuePlanCommitReviews(run, bug, reviewChanges)
+      } catch (error) {
+        zentaoPlanStore.log(
+          'warning',
+          `提交后代码审核创建失败，继续交付：${
+            error instanceof Error ? error.message : '未知错误'
+          }`,
+        )
+      }
+    }
+  }
+  for (const change of changes) {
+    const { project, status } = change
+    if (
+      ['main', 'master', 'develop'].includes(
+        status.branch.toLowerCase(),
+      )
+    ) {
+      throw new Error(
+        `项目「${project.name}」当前分支 ${status.branch} 是保护分支，已停止自动 push`,
+      )
+    }
+    if (status.ahead < 1) {
+      zentaoPlanStore.log(
+        'success',
+        `项目「${project.name}」的相关提交已在远端`,
+      )
+      continue
+    }
+    const pushed = await executeGitOperation({
+      path: project.path,
+      type: 'PUSH',
+      branchName: status.branch,
+      setUpstream: true,
+    })
+    if (!pushed.success) {
+      throw new Error(
+        pushed.message ||
+          `项目「${project.name}」推送代码到远端失败`,
+      )
+    }
+    zentaoPlanStore.log(
+      'success',
+      `项目「${project.name}」相关代码已提交并 push`,
+    )
+  }
+  await finishPlanDelivery(run, bug)
+}
+
+async function collectPlanReviewChanges(
+  changes: Array<{
+    project: ZentaoPlanProject
+    status: GitRepositoryStatus
+    baseCommit: string
+  }>,
+) {
+  const reviewChanges: Array<{
+    project: ZentaoPlanProject
+    status: GitRepositoryStatus
+    baseCommit: string
+    reviewContext: GitReviewContext
+    changedFiles: string[]
+  }> = []
+  for (const change of changes) {
+    try {
+      const reviewContext = await getGitReviewContext({
+        path: change.project.path,
+        branch: change.status.branch,
+        baseBranch: change.status.branch,
+        fromCommit: change.baseCommit,
+      })
+      const changedFiles =
+        planReviewFilesForCommit(reviewContext)
+      if (changedFiles.length === 0) {
+        zentaoPlanStore.log(
+          'info',
+          `项目「${change.project.name}」本次没有实际代码差异，已跳过代码评审`,
+        )
+        continue
+      }
+      reviewChanges.push({
+        ...change,
+        reviewContext,
+        changedFiles,
+      })
+    } catch (error) {
+      zentaoPlanStore.log(
+        'warning',
+        `项目「${change.project.name}」无法确认本次实际代码差异，已跳过代码评审：${
+          error instanceof Error ? error.message : '未知错误'
+        }`,
+      )
+    }
+  }
+  return reviewChanges
+}
+
+function queuePlanCommitReviews(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+  changes: Array<{
+    project: ZentaoPlanProject
+    status: GitRepositoryStatus
+    baseCommit: string
+    reviewContext: GitReviewContext
+    changedFiles: string[]
+  }>,
+) {
+  const now = new Date().toISOString()
+  const reviewDate = now.slice(0, 10)
+  for (const {
+    project,
+    status,
+    baseCommit,
+    reviewContext,
+    changedFiles,
+  } of changes) {
+    const record = codeReviewStore.create({
+      workspaceId: workspaceStore.activeWorkspaceId,
+      repositoryId: project.id,
+      repositoryName: project.name,
+      repositoryPath: project.path,
+      branch: status.branch,
+      branchLabel: status.branch,
+      branchAuthor: '',
+      branchAuthorEmail: '',
+      reviewSince: reviewDate,
+      reviewUntil: reviewDate,
+      baseBranch: status.branch,
+      baseCommit,
+      headCommit: reviewContext.headCommit,
+      fromCommit: baseCommit,
+      commitCount: reviewContext.commitCount,
+      fileCount: changedFiles.length,
+      changedFiles,
+      additions: reviewContext.additions,
+      deletions: reviewContext.deletions,
+      focus: [
+        `禅道计划模式已提交 Bug #${bug.remoteId}：${bug.title}。`,
+        '这是提交后的异步代码审核，只记录需要人工事后确认的问题，不阻断提交、push 或后续计划任务。',
+        `请检查 ${baseCommit}..${reviewContext.headCommit} 的实际差异。`,
+      ].join('\n'),
+      origin: 'zentao-plan',
+      zentaoBugId: bug.id,
+      zentaoBugRemoteId: bug.remoteId,
+      iteration: 1,
+      previousReviewId: null,
+    })
+    codexStore.requestPrefill(
+      workspaceStore.activeWorkspaceId,
+      project.path,
+      codeReviewPrompt(record),
+      {
+        codeReviewId: record.id,
+        codeReviewMode: 'initial',
+        codeReviewTitle: `计划模式代码审核：${project.name} · Bug #${bug.remoteId}`,
+        displayPrompt: `代码审核：Bug #${bug.remoteId}`,
+        sessionId: run.sessionId || undefined,
+        autoSend: true,
+      },
+    )
+    zentaoPlanStore.log(
+      'info',
+      `已为项目「${project.name}」生成提交后代码审核，审核结果不影响提交`,
+    )
+  }
+}
+
+async function finishPlanDelivery(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+) {
+  const buildId = zentaoPlanStore.config.buildId
+  if (!buildId) {
+    zentaoPlanStore.log(
+      'info',
+      `Bug #${bug.remoteId} 未关联目标构建，跳过自动关联`,
+    )
+    zentaoPlanStore.completeRun()
+    return
+  }
+  try {
+    setPlanRunStage(run, 'pushing-build')
+    await zentaoStore.pushBuild(buildId, [bug.id])
+    zentaoPlanStore.log(
+      'success',
+      `Bug #${bug.remoteId} 已关联目标构建，禅道已标记解决并指派创建者`,
+    )
+  } catch (error) {
+    const reason =
+      error instanceof Error ? error.message : '构建关联失败'
+    zentaoPlanStore.log(
+      'warning',
+      `Bug #${bug.remoteId} 构建关联未完成：${reason}。计划继续，请手动在禅道关联目标构建。`,
+    )
+    notify(
+      `构建关联未完成，计划继续：${presentZentaoPlanError(reason).summary}`,
+    )
+  }
+  zentaoPlanStore.completeRun()
+}
+
+async function startPlanCommit(run: ZentaoPlanRun, bug: ZentaoBug) {
+  if (!zentaoPlanStore.config.autoPush) {
+    const projects = requirePlanProjects(run)
+    zentaoPlanStore.log(
+      'warning',
+      `Bug #${bug.remoteId} 已通过测试，但计划模式未启用自动 push`,
+    )
+    await finishPlanDelivery(run, bug)
+    return
+  }
+  const selectedProjects = requirePlanProjects(run)
+  const discoveredProjects = new Map<string, ZentaoPlanProject>()
+  const matchedRepositories = new Map<
+    string,
+    {
+      project: ZentaoPlanProject
+      matchedCommits: GitCommitInfo[]
+      matchedFiles: string[]
+    }
+  >()
+  const changeDirectories = new Map<string, ZentaoPlanProject>()
+  for (const changedPath of run.relatedFiles) {
+    for (const project of selectedProjects) {
+      const directory = planChangedPathDirectory(
+        project.path,
+        changedPath,
+      )
+      if (
+        !directory ||
+        !isPathWithinProject(project.path, directory)
+      ) {
+        continue
+      }
+      changeDirectories.set(directory, project)
+    }
+  }
+  for (const [directory, project] of changeDirectories) {
+    try {
+      const status = await inspectGitRepository(directory)
+      if (!isPathWithinProject(project.path, status.rootPath)) continue
+      discoveredProjects.set(status.rootPath, {
+        id: status.rootPath,
+        name: status.name,
+        path: status.rootPath,
+      })
+    } catch {
+      // Relative change paths can belong to another selected project.
+    }
+  }
+  if (discoveredProjects.size === 0) {
+    for (const project of selectedProjects) {
+      const matches = await discoverGitRepositories(
+        project.path,
+        `${run.remoteId} ${run.title}`,
+      )
+      for (const match of matches) {
+        if (match.matchedCommits.length === 0) continue
+        const actualProject: ZentaoPlanProject = {
+          id: match.status.rootPath,
+          name: match.status.name,
+          path: match.status.rootPath,
+        }
+        discoveredProjects.set(actualProject.id, actualProject)
+        matchedRepositories.set(actualProject.id, {
+          project: actualProject,
+          matchedCommits: match.matchedCommits,
+          matchedFiles: match.matchedFiles,
+        })
+      }
+    }
+  }
+  const projects =
+    discoveredProjects.size > 0
+      ? [...discoveredProjects.values()]
+      : selectedProjects
+  const matchedFiles = [
+    ...new Set(
+      [...matchedRepositories.values()].flatMap(
+        (match) => match.matchedFiles,
+      ),
+    ),
+  ]
+  const commitRun: ZentaoPlanRun = {
+    ...run,
+    projectIds: projects.map((project) => project.id),
+    projects,
+    relatedFiles: [
+      ...new Set([...run.relatedFiles, ...matchedFiles]),
+    ],
+  }
+  if (
+    projects.some(
+      (project, index) => project.id !== run.projects[index]?.id,
+    ) ||
+    projects.length !== run.projects.length
+  ) {
+    zentaoPlanStore.updateRun(commitRun)
+    zentaoPlanStore.log(
+      'info',
+      `根据改动文件定位到实际 Git 仓库：${projects
+        .map((project) => project.name)
+        .join('、')}`,
+    )
+  }
+  const commitBaseHashes: Record<string, string> = {}
+  if (matchedRepositories.size > 0) {
+    for (const [projectId, match] of matchedRepositories) {
+      const oldestCommit = match.matchedCommits.at(-1)
+      commitBaseHashes[projectId] =
+        oldestCommit?.parents.trim().split(/\s+/)[0] ?? ''
+      const latestCommit = match.matchedCommits[0]
+      zentaoPlanStore.log(
+        'success',
+        `识别到 Bug #${run.remoteId} 的实际仓库「${match.project.name}」，提交 ${latestCommit.shortHash}：${latestCommit.subject}`,
+      )
+      if (match.matchedFiles.length > 0) {
+        zentaoPlanStore.log(
+          'info',
+          `相关代码文件：${match.matchedFiles.slice(0, 20).join('、')}`,
+        )
+      }
+    }
+    const identifiedRun: ZentaoPlanRun = {
+      ...commitRun,
+      commitBaseHashes,
+    }
+    zentaoPlanStore.updateRun(identifiedRun)
+    await pushPlanCommitWithoutBlocking(identifiedRun, bug)
+    return
+  }
+  const projectStatuses: Array<{
+    project: ZentaoPlanProject
+    status: GitRepositoryStatus
+  }> = []
+  for (const project of projects) {
+    const status = await inspectGitRepository(project.path)
+    commitBaseHashes[project.id] = status.latestCommitHash
+    projectStatuses.push({ project, status })
+    if (!status.latestCommitHash) {
+      zentaoPlanStore.log(
+        'warning',
+        `项目「${project.name}」没有 Git 提交历史，无法识别本次修复的首个提交`,
+      )
+    }
+  }
+  if (projectStatuses.every(({ status }) => !status.latestCommitHash)) {
+    throw new Error(
+      '所选 Codex 项目均没有 Git 提交历史，无法识别本次修复提交。请选择具体的代码仓库，不要选择包含多个仓库的父目录。',
+    )
+  }
+  const result = zentaoTestStore.results.find(
+    (item) => item.runId === run.testRunId,
+  )
+  startPlanCodexTask(
+    {
+      ...commitRun,
+      commitBaseHashes,
+    },
+    'commit',
+    zentaoPlanCommitPrompt(
+      projects,
+      bug,
+      commitRun.relatedFiles,
+      result?.proof ?? '测试已通过',
+    ),
+    `计划模式提交 Bug #${bug.remoteId}`,
+    projects,
+  )
+}
+
+async function advancePlanTest(run: ZentaoPlanRun) {
+  const bug = planBug(run)
+  if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+  const result = zentaoTestStore.results.find(
+    (item) => item.runId === run.testRunId,
+  )
+  if (!result) {
+    const testing = planTask(run, 'test')
+    if (testing && testing.task.id !== run.taskId) {
+      zentaoPlanStore.updateRun({ ...run, taskId: testing.task.id })
+    }
+    if (
+      testing &&
+      (testing.task.status === 'failed' ||
+        testing.task.status === 'interrupted')
+    ) {
+      throw new Error(
+        testing.task.error || 'Codex 测试任务执行失败',
+      )
+    }
+    return
+  }
+
+  if (result.status === 'passed') {
+    setPlanRunStage(run, 'publishing-test')
+    const published = await publishZentaoTestResultComment(
+      result,
+      { force: true },
+    )
+    zentaoTestStore.saveResult(published.result)
+    zentaoStore.replaceBug(published.bug)
+    if (!published.result.zentaoNoteAt) {
+      throw new Error('测试结果尚未成功写入禅道')
+    }
+    let resolvedBug = published.bug
+    if (
+      resolvedBug.platformStatus !== 'verified_completed' &&
+      resolvedBug.platformStatus !== 'verified_resolved'
+    ) {
+      if (!canMarkZentaoBugResolved(resolvedBug)) {
+        throw new Error('测试通过，但尚未上传验证截图和说明')
+      }
+      resolvedBug = await zentaoStore.markBugResolved(bug.id)
+    }
+    zentaoPlanStore.log(
+      'success',
+      `Bug #${bug.remoteId} 验证通过并已在平台标记为完成`,
+    )
+    const testTask = planTask(run, 'test')
+    let deliveredRun = run
+    if (testTask) {
+      deliveredRun = {
+        ...run,
+        relatedFiles: [
+          ...new Set([
+            ...run.relatedFiles,
+            ...relatedFilesFromCodexTask(testTask.task),
+          ]),
+        ],
+      }
+      zentaoPlanStore.updateRun(deliveredRun)
+    }
+    await startPlanCommitWithoutBlocking(deliveredRun, resolvedBug)
+    return
+  }
+
+  if (result.status === 'blocked') {
+    if (bug.platformStatus === 'pending_verification') {
+      try {
+        await zentaoStore.recordBugVerification(
+          bug.id,
+          'blocked',
+        )
+      } catch (error) {
+        zentaoPlanStore.log(
+          'warning',
+          `Bug #${bug.remoteId} 验证受阻，但状态更新失败：${
+            error instanceof Error ? error.message : '未知错误'
+          }`,
+        )
+      }
+    }
+    const reason =
+      result.problemDescription.trim() ||
+      result.proof.trim().slice(0, 500) ||
+      '测试环境或前置条件不满足，需要人工处理'
+    const skipReason = `验证受阻：${reason}`
+    zentaoPlanStore.log(
+      'warning',
+      `Bug #${bug.remoteId} ${skipReason}，已跳过并继续处理下一个 Bug`,
+    )
+    zentaoPlanStore.skipBug(
+      bug.id,
+      bug.remoteId,
+      skipReason,
+      zentaoPlanBugProcessingSignature(bug),
+    )
+    notify(
+      `Bug #${bug.remoteId} 验证受阻，已跳过并继续下一个 Bug：${reason}`,
+    )
+    zentaoPlanStore.clearRun()
+    await startNextPlanBug()
+    return
+  }
+
+  if (
+    zentaoPlanRepairLimitReached(
+      run.attempt,
+      zentaoPlanStore.config.maxRepairAttempts,
+    )
+  ) {
+    const reason = zentaoPlanRepairLimitReason(
+      zentaoPlanStore.config.maxRepairAttempts,
+    )
+    await zentaoStore.markBugManualRequired(bug.id, reason)
+    zentaoPlanStore.skipBug(
+      bug.id,
+      bug.remoteId,
+      reason,
+      zentaoPlanBugProcessingSignature(bug),
+    )
+    notify(`Bug #${bug.remoteId}：${reason}`)
+    zentaoPlanStore.clearRun()
+    return
+  }
+  await startPlanRepair(run, bug, result)
+}
+
+async function startPlanRepair(
+  run: ZentaoPlanRun,
+  bug: ZentaoBug,
+  result: ZentaoTestResult,
+) {
+  const projects = requirePlanProjects(run)
+  const primary = requirePrimaryPlanProject(projects)
+  const sessionId = ensurePlanSession(run, primary)
+  codexMounted.value = true
+  zentaoPlanStore.updateRun({
+    ...run,
+    stage: 'waiting-repair',
+    sessionId,
+    taskId: 'pending',
+    repairTaskId: '',
+    error: '',
+  })
+  await zentaoStore.markBugFixing(bug.id)
+  codexStore.requestPrefill(
+    workspaceStore.activeWorkspaceId,
+    primary.path,
+    zentaoTestRepairPrompt(bug, result, projects),
+    {
+      autoSend: true,
+      sessionId,
+      planTask: planTaskContext(
+        run,
+        'repair',
+        projects,
+      ),
+      codeReviewTitle: `计划模式修复测试失败：Bug #${bug.remoteId}`,
+      displayPrompt: `Bug #${bug.remoteId}：${bug.title}`,
+    },
+  )
+  zentaoPlanStore.log(
+    'warning',
+    `Bug #${bug.remoteId} 测试未通过，已创建第 ${run.attempt} 次自动修复任务`,
+  )
+}
+
+async function advancePlanRepair(run: ZentaoPlanRun) {
+  const bug = planBug(run)
+  if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+  const repair = planTask(run, 'repair')
+  if (!repair) {
+    if (
+      run.taskId === 'pending' &&
+      Date.now() - new Date(run.updatedAt).getTime() > 30_000
+    ) {
+      throw new Error('自动修复任务未能在 30 秒内创建')
+    }
+    return
+  }
+  if (repair.task.id !== run.taskId || repair.task.id !== run.repairTaskId) {
+    zentaoPlanStore.updateRun({
+      ...run,
+      taskId: repair.task.id,
+      repairTaskId: repair.task.id,
+    })
+  }
+  if (
+    repair.task.status === 'queued' ||
+    repair.task.status === 'running'
+  ) {
+    return
+  }
+  if (
+    repair.task.status === 'failed' ||
+    repair.task.status === 'interrupted'
+  ) {
+    throw new Error(repair.task.error || '自动修复任务执行失败')
+  }
+  if (repair.task.status !== 'completed') return
+  const resolution = extractZentaoResolution(
+    repair.task.response,
+    bug.remoteId,
+    false,
+  )
+  if (!resolution?.solution.trim() || !resolution.reason.trim()) {
+    if (!zentaoTestResultPassed(repair.task.response)) {
+      throw new Error('自动修复任务没有返回解决方案和定位原因')
+    }
+    zentaoPlanStore.log(
+      'warning',
+      `Bug #${bug.remoteId} 的自动修复已报告测试通过，但未返回新的解决方案和定位原因；保留上次修复备注并继续复测`,
+    )
+  } else {
+    await zentaoStore.completeBugFix(bug.id, {
+      solution: resolution.solution.trim().slice(0, 4_000),
+      reason: resolution.reason.trim().slice(0, 4_000),
+    })
+    await zentaoStore.publishBugSolution(bug.id)
+    zentaoPlanStore.log(
+      'success',
+      `Bug #${bug.remoteId} 的修复备注已再次上传，等待验证`,
+    )
+  }
+  const nextRun: ZentaoPlanRun = {
+    ...run,
+    attempt: run.attempt + 1,
+    taskId: '',
+    repairTaskId: '',
+    relatedFiles: [
+      ...new Set([
+        ...run.relatedFiles,
+        ...relatedFilesFromCodexTask(repair.task),
+      ]),
+    ],
+  }
+  zentaoPlanStore.updateRun(nextRun)
+  await deployPlanTestEnvironment(nextRun, bug)
+}
+
+async function startNextPlanBug() {
+  if (!zentaoPlanStore.config.enabled) return
+  await reconcilePassedZentaoPlanBugs()
+  let bug = nextZentaoPlanBug(
+    zentaoStore.bugs,
+    zentaoPlanStore.processedBugIds,
+    zentaoPlanStore.processedBugSignatures,
+  )
+  if (!bug) {
+    const lastPull = zentaoPlanStore.lastPullAt
+    if (
+      !lastPull ||
+      Date.now() - new Date(lastPull).getTime() > 60_000
+    ) {
+      await zentaoStore.sync()
+      zentaoPlanStore.setLastPullAt()
+    }
+    bug = nextZentaoPlanBug(
+      zentaoStore.bugs,
+      zentaoPlanStore.processedBugIds,
+      zentaoPlanStore.processedBugSignatures,
+    )
+  }
+  if (!bug) return
+  const projects = requirePlanProjects()
+  const deployments = planDeployments()
+  if (
+    !zentaoPlanStore.config.testEnvironmentId ||
+    !planTestEnvironment()
+  ) {
+    throw new Error('请先在计划模式中选择测试环境')
+  }
+  const run = zentaoPlanStore.startRun({
+    bugId: bug.id,
+    remoteId: bug.remoteId,
+    title: bug.title,
+    projectIds: projects.map((project) => project.id),
+    projects,
+    deploymentIds: deployments.map(
+      (deployment) => deployment.id,
+    ),
+    deployments: planDeploymentReferences(deployments),
+    sessionId: '',
+  })
+  const resumeMode = zentaoPlanResumeMode(bug)
+  if (resumeMode === 'fixing') {
+    zentaoPlanStore.log(
+      'info',
+      `Bug #${bug.remoteId} 当前处于修复中，继续已有 Codex 会话完成修复`,
+    )
+    startPlanCodexTask(
+      run,
+      'solve',
+      zentaoPlanSolvePrompt(
+        bug,
+        projects,
+        'Bug 当前处于修复中。请先检查当前工作区已有的未完成修改和之前的会话上下文，继续完成修复、部署前验证和结构化结果输出，不要重新走确认 Bug 阶段。',
+      ),
+      `计划模式继续修复 Bug #${bug.remoteId}`,
+      projects,
+    )
+    return
+  }
+  if (resumeMode === 'verification') {
+    await resumeZentaoPlanVerification(run, bug)
+    return
+  }
+  startPlanCodexTask(
+    run,
+    'verify',
+    zentaoPlanVerificationPrompt(bug, projects),
+    `计划模式验证 Bug #${bug.remoteId}`,
+    projects,
+  )
+}
+
+async function reconcilePassedZentaoPlanBugs() {
+  const now = Date.now()
+  const candidates = zentaoBugsReadyToAutoResolve(
+    zentaoStore.bugs,
+  ).filter(
+    (bug) =>
+      (zentaoPlanResolutionRetryAt.get(bug.id) ?? 0) <= now,
+  )
+  let resolvedCount = 0
+  for (const bug of candidates) {
+    try {
+      const resolved = await zentaoStore.markBugResolved(bug.id)
+      zentaoPlanResolutionRetryAt.delete(bug.id)
+      resolvedCount += 1
+      zentaoPlanStore.log(
+        'success',
+        `Bug #${resolved.remoteId} 已有通过验证与备注，已自动标记为平台完成`,
+      )
+    } catch (error) {
+      zentaoPlanResolutionRetryAt.set(
+        bug.id,
+        now + 60_000,
+      )
+      zentaoPlanStore.log(
+        'warning',
+        `Bug #${bug.remoteId} 自动标记平台完成失败：${
+          error instanceof Error ? error.message : '未知错误'
+        }`,
+      )
+    }
+  }
+  if (resolvedCount > 0) {
+    notify(`已将 ${resolvedCount} 个验证通过的 Bug 标记为平台完成`)
+  }
+}
+
+async function advanceZentaoPlan() {
+  if (!zentaoPlanStore.config.enabled || !workspaceStore.activeWorkspaceId) {
+    return
+  }
+  if (
+    zentaoStore.loading ||
+    !zentaoStore.workspaceId
+  ) {
+    return
+  }
+  const persistedRun = zentaoPlanStore.run
+  if (
+    persistedRun &&
+    persistedRun.stage !== 'completed' &&
+    persistedRun.stage !== 'failed'
+  ) {
+    const currentBug = planBug(persistedRun)
+    if (currentBug && isZentaoBugFinished(currentBug)) {
+      zentaoPlanStore.log(
+        'success',
+        `Bug #${currentBug.remoteId} 已回归或已完成，旧计划已自动结束`,
+      )
+      zentaoPlanStore.completeRun()
+      zentaoPlanStore.clearRun()
+      return
+    }
+  }
+  if (
+    persistedRun?.stage === 'paused' &&
+    persistedRun.resumeStage &&
+    persistedRun.error.startsWith('未找到 Bug #') &&
+    planBug(persistedRun)
+  ) {
+    const resumeStage = persistedRun.resumeStage
+    zentaoPlanStore.updateRun({
+      ...persistedRun,
+      stage: resumeStage,
+      resumeStage: null,
+      error: '',
+    })
+    zentaoPlanStore.syncCurrentRecord({
+      status: 'running',
+      finishedAt: null,
+    })
+    zentaoPlanStore.log(
+      'info',
+      `Bug #${persistedRun.remoteId} 的禅道数据已加载，自动恢复 ${zentaoPlanStageLabels[resumeStage]} 阶段`,
+    )
+  }
+  if (zentaoPlanAdvancing) {
+    const staleAfter = zentaoPlanStore.run
+      ? ZENTAO_PLAN_STALE_RUN_ADVANCE_MS
+      : ZENTAO_PLAN_STALE_IDLE_ADVANCE_MS
+    if (
+      zentaoPlanAdvanceStartedAt > 0 &&
+      Date.now() - zentaoPlanAdvanceStartedAt < staleAfter
+    ) {
+      return
+    }
+    zentaoPlanStore.log(
+      'warning',
+      '计划模式调度锁等待超时，已自动恢复调度',
+    )
+    zentaoPlanAdvancing = false
+  }
+  const run = zentaoPlanStore.run
+  if (run?.stage === 'failed') return
+  if (run?.stage === 'paused') {
+    const failedTest = planTask(run, 'test')
+    if (
+      run.resumeStage === 'testing' &&
+      run.error.startsWith('计划任务失败') &&
+      failedTest &&
+      (failedTest.task.status === 'failed' ||
+        failedTest.task.status === 'interrupted') &&
+      !autoRetriedPlanTestRuns.has(run.id)
+    ) {
+      autoRetriedPlanTestRuns.add(run.id)
+      await retryFailedPlanTest(
+        run,
+        failedTest.task,
+        failedTest.task.status === 'interrupted' ? '中断' : '失败',
+      )
+      return
+    }
+    return
+  }
+  zentaoPlanAdvancing = true
+  zentaoPlanAdvanceStartedAt = Date.now()
+  try {
+    if (!run) {
+      await startNextPlanBug()
+      return
+    }
+    if (run.stage === 'completed') {
+      zentaoPlanStore.clearRun()
+      await startNextPlanBug()
+      return
+    }
+    if (run.stage === 'verifying') {
+      await advancePlanTask(run, 'verify')
+      return
+    }
+    if (run.stage === 'confirming') {
+      const bug = planBug(run)
+      const projects = planProjects(run)
+      const verify = planTask(run, 'verify')
+      if (!bug || projects.length === 0 || !verify) {
+        throw new Error('无法恢复确认 Bug 阶段')
+      }
+      const verificationEvidence =
+        verify.task.response.trim().slice(-6_000)
+      startPlanCodexTask(
+        run,
+        'solve',
+        zentaoPlanSolvePrompt(
+          bug,
+          projects,
+          verificationEvidence,
+        ),
+        `计划模式修复 Bug #${bug.remoteId}`,
+        projects,
+      )
+      return
+    }
+    if (run.stage === 'solving') {
+      await advancePlanTask(run, 'solve')
+      return
+    }
+    if (run.stage === 'deploying') {
+      const bug = planBug(run)
+      if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+      await deployPlanTestEnvironment(run, bug)
+      return
+    }
+    if (run.stage === 'testing') {
+      await advancePlanTest(run)
+      return
+    }
+    if (run.stage === 'waiting-repair') {
+      await advancePlanRepair(run)
+      return
+    }
+    if (run.stage === 'committing') {
+      await advancePlanTask(run, 'commit')
+      return
+    }
+    if (run.stage === 'updating-resolution') {
+      await advancePlanTask(run, 'solve')
+      return
+    }
+    if (run.stage === 'starting-test') {
+      const bug = planBug(run)
+      if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+      await deployPlanTestEnvironment(run, bug)
+      return
+    }
+    if (run.stage === 'publishing-test') {
+      await advancePlanTest(run)
+      return
+    }
+    if (run.stage === 'pushing') {
+      const bug = planBug(run)
+      if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+      await pushPlanCommitWithoutBlocking(run, bug)
+      return
+    }
+    if (run.stage === 'pushing-build') {
+      const bug = planBug(run)
+      if (!bug) throw new Error(`未找到 Bug #${run.remoteId}`)
+      await finishPlanDelivery(run, bug)
+      return
+    }
+    if (run.stage === 'pulling') {
+      zentaoPlanStore.clearRun()
+      await startNextPlanBug()
+    }
+  } catch (error) {
+    const rawError =
+      error instanceof Error ? error.message : '计划模式执行失败'
+    zentaoPlanStore.pause(rawError)
+    notify(presentZentaoPlanError(rawError).summary)
+  } finally {
+    zentaoPlanAdvancing = false
+    zentaoPlanAdvanceStartedAt = 0
+  }
 }
 
 function solveGitConflicts(payload: {
@@ -2228,7 +4883,53 @@ function solveGitConflicts(payload: {
     repository.workspaceId,
     repository.path,
     prompt,
+    {
+      displayPrompt: `解决合并冲突：${repository.name}`,
+    },
   )
+  selectView('codex')
+}
+
+function commitGitRepository(repository: GitRepository) {
+  if (!workspaceStore.activeWorkspaceId) {
+    notify('工作空间尚未初始化')
+    return
+  }
+  const title = `提交代码 · ${repository.name}`
+  const existingSession = codexStore.sessions
+    .filter(
+      (session) =>
+        session.workspaceId === workspaceStore.activeWorkspaceId &&
+        session.cwd === repository.path &&
+        session.title === title,
+    )
+    .sort(
+      (left, right) =>
+        new Date(right.updatedAt).getTime() -
+        new Date(left.updatedAt).getTime(),
+    )[0]
+  const session =
+    existingSession ??
+    codexStore.createSession(
+      workspaceStore.activeWorkspaceId,
+      repository.path,
+      title,
+    )
+  codexMounted.value = true
+  codexStore.requestPrefill(
+    workspaceStore.activeWorkspaceId,
+    repository.path,
+    buildCodexQuickCommitPrompt(repository),
+    {
+      sessionId: session.id,
+      autoSend: true,
+      accessMode: 'full',
+      displayPrompt: title,
+    },
+  )
+  void gitRepositoryStore
+    .refreshRepository(repository.id)
+    .catch(() => undefined)
   selectView('codex')
 }
 
@@ -2237,15 +4938,7 @@ function solveNoteWithCodex(note: StoredWorkNote) {
   if (!content) return
 
   const prompt = [
-    '请分析并解决下面这条速记中记录的问题。',
-    '',
-    `标题：${note.title || '未命名速记'}`,
-    note.tags.length > 0
-      ? `标签：${note.tags.join('、')}`
-      : '标签：无',
-    '',
-    '速记内容：',
-    content,
+    '请分析并解决这条速记中记录的问题。',
     '',
     '执行要求：',
     '1. 先判断这条速记是否描述了明确的问题、故障、待办或决策。',
@@ -2260,6 +4953,11 @@ function solveNoteWithCodex(note: StoredWorkNote) {
     workspaceStore.activeWorkspaceId,
     '',
     prompt,
+    {
+      displayPrompt:
+        `解决速记：${note.title || '未命名速记'}`,
+      noteId: note.id,
+    },
   )
   selectView('codex')
 }
@@ -2285,6 +4983,9 @@ function historyEntryToResult(
     group: entry.group,
     title: entry.title,
     subtitle: entry.subtitle,
+    mailAccountId: entry.mailAccountId,
+    mailFolderPath: entry.mailFolderPath,
+    mailUid: entry.mailUid,
     icon:
       kind === 'view'
         ? viewSearchIcons[targetView]
@@ -2318,6 +5019,9 @@ function recordSearchHistory(
     title: result.title,
     subtitle: result.subtitle,
     createdAt,
+    mailAccountId: result.mailAccountId,
+    mailFolderPath: result.mailFolderPath,
+    mailUid: result.mailUid,
   }
   persistSearchHistory([
     entry,
@@ -2375,7 +5079,79 @@ function historyTimeLabel(value: string) {
   return `${date.getMonth() + 1}/${date.getDate()} ${time}`
 }
 
-async function performSearchResult(result: GlobalSearchResult) {
+function openWorkFileContextMenu(
+  event: MouseEvent,
+  result: GlobalSearchResult,
+) {
+  if (result.kind !== 'file') return
+  const width = 220
+  const height = 112
+  workFileContextMenu.value = {
+    result,
+    x: Math.min(event.clientX, window.innerWidth - width - 8),
+    y: Math.min(event.clientY, window.innerHeight - height - 8),
+  }
+}
+
+function closeWorkFileContextMenu() {
+  workFileContextMenu.value = null
+}
+
+async function revealSearchFile(result: GlobalSearchResult) {
+  closeWorkFileContextMenu()
+  const error = await showWorkFileInFolder(
+    result.targetId,
+    activeWorkDirectoryRoots.value,
+  )
+  if (error) {
+    notify(`无法在文件夹中打开：${error}`)
+    return
+  }
+  recordSearchHistory(result, searchQuery.value.trim())
+  notify('已在文件夹中显示文件')
+}
+
+async function copySearchFileAbsolutePath(
+  result: GlobalSearchResult,
+) {
+  closeWorkFileContextMenu()
+  const error = await copyAbsolutePath(result.targetId)
+  if (error) {
+    notify(`复制绝对路径失败：${error}`)
+    return
+  }
+  recordSearchHistory(result, searchQuery.value.trim())
+  notify('已复制绝对路径')
+}
+
+function queuePageSearch(
+  result: GlobalSearchResult,
+  requestedSearchText: string,
+) {
+  pageSearchRequest.value = {
+    targetView: result.targetView,
+    targetId: result.targetId,
+    text: requestedSearchText.trim() || result.title.trim(),
+    nonce: Date.now() + Math.random(),
+  }
+}
+
+function clearPageSearchRequest(nonce: number) {
+  if (pageSearchRequest.value?.nonce === nonce) {
+    pageSearchRequest.value = null
+  }
+}
+
+function clearMailOpenRequest(nonce: number) {
+  if (mailOpenRequest.value?.nonce === nonce) {
+    mailOpenRequest.value = null
+  }
+}
+
+async function performSearchResult(
+  result: GlobalSearchResult,
+  requestedSearchText = searchQuery.value.trim(),
+) {
   if (result.kind === 'file') {
     const error = await openWorkFile(
       result.targetId,
@@ -2393,10 +5169,35 @@ async function performSearchResult(result: GlobalSearchResult) {
       notify('网址已不存在，请重新搜索')
       return false
     }
-    const error = await openWebsiteUrl(website.url)
-    if (error) {
-      notify(`无法打开网址：${error}`)
-      return false
+    if (supportsEmbeddedBrowser) {
+      if (embeddedBrowserRequest.value) {
+        await nextTick()
+        if (embeddedBrowserRef.value) {
+          try {
+            await embeddedBrowserRef.value.openUrlInNewTab(website.url)
+          } catch {
+            return false
+          }
+        } else {
+          embeddedBrowserRequest.value = {
+            requestId: `search-${website.id}-${Date.now()}`,
+            url: website.url,
+            title: website.name,
+          }
+        }
+      } else {
+        embeddedBrowserRequest.value = {
+          requestId: `search-${website.id}-${Date.now()}`,
+          url: website.url,
+          title: website.name,
+        }
+      }
+    } else {
+      const error = await openWebsiteUrl(website.url)
+      if (error) {
+        notify(`无法打开网址：${error}`)
+        return false
+      }
     }
     shortcutStore.recordWebsiteClick(website.id)
   } else if (result.kind === 'note') {
@@ -2408,6 +5209,7 @@ async function performSearchResult(result: GlobalSearchResult) {
       notify('速记已不存在，请重新搜索')
       return false
     }
+    queuePageSearch(result, requestedSearchText)
     noteLibraryStore.requestOpen(result.targetId)
     selectView('notes')
   } else if (result.kind === 'codexSession') {
@@ -2419,17 +5221,70 @@ async function performSearchResult(result: GlobalSearchResult) {
       notify('Codex 会话已不存在，请重新搜索')
       return false
     }
+    queuePageSearch(result, requestedSearchText)
     codexStore.selectSession(result.targetId)
     selectView('codex')
+  } else if (result.kind === 'bug') {
+    const bug = zentaoStore.bugs.find(
+      (item) => String(item.id) === result.targetId,
+    )
+    if (!bug) {
+      notify('Bug 已不存在或尚未同步')
+      return false
+    }
+    const localQuery = requestedSearchText.replace(/^#/, '')
+    zentaoBugOpenRequest.value = {
+      bugId: bug.id,
+      remoteId: bug.remoteId,
+      nonce: Date.now() + Math.random(),
+      searchText: localQuery || bug.remoteId,
+      filter: zentaoBugStatusMeta(bug).filter,
+      openDetails: false,
+    }
+    selectView('zentaoBugs')
+  } else if (result.kind === 'mail') {
+    if (
+      !result.mailAccountId ||
+      !result.mailFolderPath ||
+      !result.mailUid
+    ) {
+      notify('邮件搜索结果信息不完整，请重新搜索')
+      return false
+    }
+    mailOpenRequest.value = {
+      accountId: result.mailAccountId,
+      folderPath: result.mailFolderPath,
+      uid: result.mailUid,
+      title: result.title,
+      nonce: Date.now() + Math.random(),
+    }
+    selectView('mail')
+  } else if (result.kind === 'codeReview') {
+    codeReviewSelectionId.value = result.targetId
+    selectView(result.targetView)
   } else {
+    if (
+      result.kind === 'application' ||
+      result.kind === 'task' ||
+      result.kind === 'workbenchNote' ||
+      result.kind === 'workDirectory' ||
+      result.kind === 'git' ||
+      result.kind === 'database' ||
+      result.kind === 'deployment' ||
+      result.kind === 'testEnvironment' ||
+      result.kind === 'server'
+    ) {
+      queuePageSearch(result, requestedSearchText)
+    }
     selectView(result.targetView)
   }
   return true
 }
 
 async function handleSearchSelection(result: GlobalSearchResult) {
+  closeWorkFileContextMenu()
   const query = searchQuery.value.trim()
-  const completed = await performSearchResult(result)
+  const completed = await performSearchResult(result, query)
   if (completed) {
     recordSearchHistory(result, query)
   }
@@ -2438,12 +5293,13 @@ async function handleSearchSelection(result: GlobalSearchResult) {
 
 async function openSearchHistoryEntry(entry: SearchHistoryEntry) {
   searchHistoryOpen.value = false
+  closeWorkFileContextMenu()
   const result = historyEntryToResult(entry)
   if (!result) {
     notify('这条历史记录已无法打开')
     return
   }
-  const completed = await performSearchResult(result)
+  const completed = await performSearchResult(result, entry.query)
   if (!completed) return
   persistSearchHistory([
     { ...entry, createdAt: new Date().toISOString() },
@@ -2453,7 +5309,42 @@ async function openSearchHistoryEntry(entry: SearchHistoryEntry) {
   ])
 }
 
+function focusGlobalSearch() {
+  const input = searchInput.value
+  if (!input) return
+  input.focus()
+  input.select()
+}
+
 function handleGlobalShortcut(event: KeyboardEvent) {
+  if (event.key === 'Shift') {
+    if (event.type === 'keydown' && !event.repeat) {
+      const now = Date.now()
+      if (
+        doubleShiftSearchEnabled.value &&
+        lastShiftPressAt > 0 &&
+        now - lastShiftPressAt <= 360
+      ) {
+        event.preventDefault()
+        lastShiftPressAt = 0
+        focusGlobalSearch()
+      } else {
+        lastShiftPressAt = now
+      }
+    }
+    return
+  }
+  if (event.type !== 'keydown') return
+  lastShiftPressAt = 0
+
+  if (
+    matchesGlobalSearchShortcut(event, globalSearchShortcut.value)
+  ) {
+    event.preventDefault()
+    focusGlobalSearch()
+    return
+  }
+
   if (
     (event.metaKey || event.ctrlKey) &&
     event.shiftKey &&
@@ -2470,12 +5361,8 @@ function handleGlobalShortcut(event: KeyboardEvent) {
     return
   }
 
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-    event.preventDefault()
-    searchInput.value?.focus()
-  }
-
   if (event.key === 'Escape') {
+    closeWorkFileContextMenu()
     searchQuery.value = ''
     mobileNavOpen.value = false
     profileMenuOpen.value = false
@@ -2486,6 +5373,12 @@ function handleGlobalShortcut(event: KeyboardEvent) {
 
 function handleDocumentPointerDown(event: PointerEvent) {
   if (!(event.target instanceof Element)) return
+  if (
+    workFileContextMenu.value &&
+    !event.target.closest('.work-file-context-menu')
+  ) {
+    closeWorkFileContextMenu()
+  }
   if (
     profileMenuOpen.value &&
     !event.target.closest('.profile-area')
@@ -2519,14 +5412,25 @@ async function handleSwitchAccount() {
   await handleSignOut()
 }
 
-async function refreshDatabaseStatus() {
-  databaseStatus.value = 'checking'
+async function refreshSystemServices() {
+  const sequence = ++systemServicesSequence
+  systemServicesLoading.value = true
+  systemServicesError.value = ''
   try {
-    const health = await getSystemHealth()
-    databaseStatus.value =
-      health.database === 'UP' ? 'connected' : 'disconnected'
-  } catch {
-    databaseStatus.value = 'offline'
+    const result = await getSystemServices()
+    if (sequence !== systemServicesSequence) return
+    systemServices.value = result.services
+    systemServicesCheckedAt.value = result.checkedAt
+  } catch (error) {
+    if (sequence !== systemServicesSequence) return
+    systemServicesError.value =
+      error instanceof Error
+        ? error.message
+        : '无法读取本地服务状态'
+  } finally {
+    if (sequence === systemServicesSequence) {
+      systemServicesLoading.value = false
+    }
   }
 }
 
@@ -2539,6 +5443,10 @@ async function refreshCodexStatus() {
     codexDetail.value = status.available
       ? status.executable
       : '未找到可用的 Codex CLI'
+    dshStatus.value = status.dshAvailable ? 'ready' : 'missing'
+    dshDetail.value = status.dshAvailable
+      ? `DSH · ${status.dshResolvedExecutable ?? ''}`.trim()
+      : '未找到 dsh 可执行文件，可在“AI 助手”设置中填写路径'
   } catch {
     codexStatus.value = 'offline'
     codexDetail.value = `${PRODUCT_NAME}后端服务未启动`
@@ -2598,6 +5506,7 @@ watch(
     codeReviewStore.load(email)
     wellnessStore.load(email)
     screensaverStore.load(email)
+    zentaoPlanStore.load(email, workspaceStore.activeWorkspaceId)
     searchHistoryEntries.value = email ? loadSearchHistory(email) : []
     if (!email) testEnvironmentStore.clear()
     restoreUserWorkbench(email)
@@ -2648,6 +5557,7 @@ watch(
     void managedServerStore.load().catch(() => {})
     void zentaoStore.load(session.email, workspaceId).catch(() => {})
     void testEnvironmentStore.load(workspaceId).catch(() => {})
+    zentaoPlanStore.load(session.email, workspaceId)
     notifications.value = []
     mailNotifications.value = session.email
       ? loadMailNotifications(session.email, workspaceId)
@@ -2684,6 +5594,8 @@ watch(
     compactSidebar,
     navigationMode,
     vaultUnlockMinutes,
+    globalSearchShortcut,
+    doubleShiftSearchEnabled,
     codexDisplayName,
     codexIconDataUrl,
   ],
@@ -2692,9 +5604,23 @@ watch(
 
 watch(navigationMode, normalizeAccordionNavigation)
 
+watch(
+  () => zentaoPlanStore.config.enabled,
+  (enabled) => {
+    if (enabled) {
+      codexMounted.value = true
+      void advanceZentaoPlan()
+    }
+  },
+  { immediate: true },
+)
+
 watch(activeView, (view) => {
+  void nextTick(() => {
+    contentScroll.value?.scrollTo({ top: 0 })
+  })
   if (view !== 'settings') return
-  void refreshDatabaseStatus()
+  void refreshSystemServices()
   void refreshCodexStatus()
   void refreshCcSwitchStatus()
   void refreshSogouStatus()
@@ -2721,19 +5647,332 @@ watch(
 )
 
 watch(
-  [searchQuery, activeWorkDirectoryRoots],
-  scheduleWorkFileSearch,
+  [
+    searchQuery,
+    activeWorkDirectoryRoots,
+    () => workspaceStore.activeWorkspaceId,
+  ],
+  () => {
+    scheduleWorkFileSearch()
+    scheduleMailSearch()
+  },
 )
 
-function openStandaloneEmbeddedBrowser() {
+async function openEmbeddedBrowserInNewTab(
+  url: string,
+  title = '内置浏览器',
+) {
   if (!supportsEmbeddedBrowser) {
     notify('内置浏览器仅支持桌面客户端')
     return
+  }
+  if (embeddedBrowserRequest.value) {
+    await nextTick()
+    if (embeddedBrowserRef.value) {
+      await embeddedBrowserRef.value.openUrlInNewTab(url)
+      return
+    }
+  }
+  embeddedBrowserRequest.value = {
+    requestId: `browser-${Date.now()}-${Math.random()}`,
+    url,
+    title,
+  }
+}
+
+async function openStandaloneEmbeddedBrowser() {
+  if (!supportsEmbeddedBrowser) {
+    notify('内置浏览器仅支持桌面客户端')
+    return
+  }
+  if (embeddedBrowserRequest.value) {
+    await nextTick()
+    if (embeddedBrowserRef.value) {
+      await embeddedBrowserRef.value.restoreBrowser()
+      return
+    }
   }
   embeddedBrowserRequest.value = {
     requestId: `manual-${Date.now()}`,
     url: 'about:blank',
     title: '内置浏览器',
+  }
+}
+
+function handleOpenEmbeddedBrowser(payload: {
+  url: string
+  title?: string
+}) {
+  const url = payload.url?.trim()
+  if (!url) return
+  void openEmbeddedBrowserInNewTab(
+    url,
+    payload.title?.trim() || '内置浏览器',
+  ).catch((error) => {
+    notify(
+      error instanceof Error
+        ? error.message
+        : '无法在内置浏览器中打开链接',
+    )
+  })
+}
+
+async function openCodexLink(url: string) {
+  if (supportsEmbeddedBrowser) {
+    try {
+      await openEmbeddedBrowserInNewTab(url, 'Codex 链接')
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? error.message
+          : '无法在内置浏览器中打开链接',
+      )
+    }
+    return
+  }
+  const error = await openWebsiteUrl(url)
+  if (error) notify(`无法打开网址：${error}`)
+}
+
+function automationBrowserBounds() {
+  const surface = automationBrowserSurface.value
+  if (!surface) return null
+  const rect = surface.getBoundingClientRect()
+  if (rect.width < 1 || rect.height < 1) return null
+  return {
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+  }
+}
+
+function scheduleAutomationBrowserBounds() {
+  if (!automationCredentialRequest.value) return
+  if (automationBrowserSyncFrame) {
+    window.cancelAnimationFrame(automationBrowserSyncFrame)
+  }
+  automationBrowserSyncFrame = window.requestAnimationFrame(() => {
+    automationBrowserSyncFrame = 0
+    const bounds = automationBrowserBounds()
+    if (!bounds) return
+    window.workCoveDesktop?.setAutomationBrowserBounds(bounds)
+  })
+}
+
+async function showAutomationBrowserSurface() {
+  await nextTick()
+  const surface = automationBrowserSurface.value
+  if (!surface) return
+  automationBrowserResizeObserver?.disconnect()
+  automationBrowserResizeObserver = new ResizeObserver(
+    scheduleAutomationBrowserBounds,
+  )
+  automationBrowserResizeObserver.observe(surface)
+  const bounds = automationBrowserBounds()
+  if (!bounds) return
+  await window.workCoveDesktop?.showAutomationBrowser(bounds)
+}
+
+async function hideAutomationBrowserSurface() {
+  automationBrowserResizeObserver?.disconnect()
+  automationBrowserResizeObserver = null
+  if (automationBrowserSyncFrame) {
+    window.cancelAnimationFrame(automationBrowserSyncFrame)
+    automationBrowserSyncFrame = 0
+  }
+  await window.workCoveDesktop?.hideAutomationBrowser()
+}
+
+async function handleAutomationVaultOverlay(open: boolean) {
+  automationCredentialVaultOverlayOpen.value = open
+  if (open) {
+    await hideAutomationBrowserSurface()
+    return
+  }
+  if (automationCredentialRequest.value) {
+    await showAutomationBrowserSurface()
+  }
+}
+
+async function completeAutomationCredentialFillForRequest(
+  requestId: string,
+  payload: {
+    result?: EmbeddedBrowserCredentialFillResult
+    cancelled?: boolean
+    error?: string
+    message?: string
+  },
+) {
+  if (!requestId) return
+  await window.workCoveDesktop?.completeEmbeddedBrowserCredentialFill({
+    requestId,
+    ...payload,
+  })
+}
+
+async function completeAutomationCredentialFill(payload: {
+  result?: EmbeddedBrowserCredentialFillResult
+  cancelled?: boolean
+  error?: string
+  message?: string
+}) {
+  const request = automationCredentialRequest.value
+  if (!request?.requestId) return
+  await completeAutomationCredentialFillForRequest(
+    request.requestId,
+    payload,
+  )
+}
+
+async function tryFillAutomationCredentialInBackground(
+  request: EmbeddedBrowserCredentialFillRequest,
+) {
+  const workspaceId = workspaceStore.activeWorkspaceId
+  const desktop = window.workCoveDesktop
+  if (!workspaceId || !desktop) return false
+
+  try {
+    const status = await getVaultStatus()
+    if (!status.unlocked) return false
+    const entries = await listVaultEntries(workspaceId)
+    const entry = autoSelectVaultCredential(entries, {
+      url: request.url,
+      credentialName: request.credentialName,
+    })
+    if (!entry) return false
+    const secret = await getVaultSecret(entry.id, workspaceId)
+    const result = await desktop.fillEmbeddedBrowserCredentials({
+      origin: request.origin,
+      username: entry.username,
+      password: secret.password,
+      target: 'automation',
+      submit: true,
+    })
+    await desktop.hideAutomationBrowser()
+    await completeAutomationCredentialFillForRequest(
+      request.requestId,
+      { result },
+    )
+    notify(`已自动使用密码库「${entry.name}」完成登录`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function handleAutomationCredentialFillRequest(
+  request: EmbeddedBrowserCredentialFillRequest,
+) {
+  if (!request?.requestId || !request.origin) {
+    return
+  }
+  if (automationCredentialRequest.value) {
+    await completeAutomationCredentialFill({
+      cancelled: true,
+      message: '新的 MCP 后台登录请求已替代旧请求',
+    })
+  }
+  if (await tryFillAutomationCredentialInBackground(request)) {
+    return
+  }
+  automationCredentialEntryId.value = null
+  automationCredentialVaultBusy.value = false
+  automationCredentialFillBusy.value = false
+  automationCredentialVaultOverlayOpen.value = false
+  automationCredentialError.value = ''
+  automationCredentialRequest.value = request
+  notify('Codex 正在请求从密码库填充网站登录信息')
+  await showAutomationBrowserSurface()
+}
+
+async function closeAutomationCredentialPicker() {
+  if (automationCredentialBusy.value) return
+  await hideAutomationBrowserSurface()
+  await completeAutomationCredentialFill({
+    cancelled: true,
+    message: '用户取消了密码库填充',
+  })
+  automationCredentialRequest.value = null
+  automationCredentialEntryId.value = null
+  automationCredentialError.value = ''
+}
+
+async function continueAutomationCredentialLogin() {
+  const request = automationCredentialRequest.value
+  if (!request || automationCredentialBusy.value) return
+  await hideAutomationBrowserSurface()
+  await completeAutomationCredentialFill({
+    result: {
+      filledUsername: true,
+      filledPassword: true,
+      submitted: true,
+      loginAdvanced: true,
+      loginError: '',
+      url: request.url,
+      active: true,
+      title: request.title,
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      fullscreen: false,
+      error: '',
+    },
+  })
+  automationCredentialRequest.value = null
+  automationCredentialEntryId.value = null
+  automationCredentialError.value = ''
+  notify('已确认页面登录完成，Codex 将继续执行验证')
+}
+
+async function fillAutomationCredential(
+  selection: { entry: VaultEntry; password: string } | null,
+) {
+  const request = automationCredentialRequest.value
+  const desktop = window.workCoveDesktop
+  if (!request || !desktop) {
+    return
+  }
+  if (!selection) {
+    automationCredentialEntryId.value = null
+    automationCredentialError.value = ''
+    return
+  }
+  if (automationCredentialFillBusy.value) return
+  automationCredentialEntryId.value = selection.entry.id
+  automationCredentialFillBusy.value = true
+  automationCredentialError.value = ''
+  try {
+    const result = await desktop.fillEmbeddedBrowserCredentials({
+      origin: request.origin,
+      username: selection.entry.username,
+      password: selection.password,
+      target: 'automation',
+      submit: true,
+    })
+    if (result.loginAdvanced === false) {
+      automationCredentialError.value =
+        result.loginError ||
+        '登录信息已填充，但页面仍停留在登录页。请检查账号、验证码或登录接口后重试。'
+      automationCredentialEntryId.value = null
+      return
+    }
+    await hideAutomationBrowserSurface()
+    await completeAutomationCredentialFill({ result })
+    automationCredentialRequest.value = null
+    automationCredentialEntryId.value = null
+    notify(
+      result.filledUsername
+        ? '已从密码库填充 MCP 后台登录信息'
+        : '已填充密码，但页面未识别到用户名输入框',
+    )
+  } catch (error) {
+    automationCredentialError.value =
+      error instanceof Error
+        ? error.message
+        : '无法填充 MCP 后台登录信息'
+  } finally {
+    automationCredentialFillBusy.value = false
   }
 }
 
@@ -2747,6 +5986,12 @@ function handleEmbeddedBrowserAutomationOpen(
   ) {
     return
   }
+  if (embeddedBrowserRequest.value && embeddedBrowserRef.value) {
+    void embeddedBrowserRef.value
+      .openUrlInNewTab(request.url)
+      .catch(() => undefined)
+    return
+  }
   embeddedBrowserRequest.value = {
     requestId: request.requestId || String(Date.now()),
     url: request.url,
@@ -2754,9 +5999,49 @@ function handleEmbeddedBrowserAutomationOpen(
   }
 }
 
+async function restoreEmbeddedBrowserAfterReload() {
+  const desktop = window.workCoveDesktop
+  if (
+    !desktop?.getEmbeddedBrowserState ||
+    embeddedBrowserRequest.value
+  ) {
+    return
+  }
+  try {
+    const state = await desktop.getEmbeddedBrowserState()
+    if (
+      !state.active ||
+      !Array.isArray(state.tabs) ||
+      state.tabs.length === 0 ||
+      embeddedBrowserRequest.value
+    ) {
+      return
+    }
+    const activeTab =
+      state.tabs.find((tab) => tab.id === state.activeTabId) ??
+      state.tabs[0]
+    embeddedBrowserRequest.value = {
+      requestId: `restore-${activeTab.id || Date.now()}`,
+      url: activeTab.url || state.url || 'about:blank',
+      title:
+        activeTab.title ||
+        state.title ||
+        '内置浏览器',
+    }
+  } catch {
+    // Renderer reload should not surface a transient bridge error.
+  }
+}
+
 onMounted(() => {
   syncNavigationMenus(activeView.value)
   window.addEventListener('keydown', handleGlobalShortcut)
+  window.addEventListener('resize', scheduleAutomationBrowserBounds)
+  window.addEventListener(
+    'scroll',
+    scheduleAutomationBrowserBounds,
+    true,
+  )
   window.addEventListener('workcove:storage-error', handleStorageError)
   document.addEventListener('pointerdown', handleDocumentPointerDown)
   document.addEventListener(
@@ -2766,7 +6051,11 @@ onMounted(() => {
   window.workCoveDesktop?.onEmbeddedBrowserAutomationOpen(
     handleEmbeddedBrowserAutomationOpen,
   )
-  void refreshDatabaseStatus()
+  window.workCoveDesktop?.onAutomationBrowserCredentialFillRequest(
+    handleAutomationCredentialFillRequest,
+  )
+  void restoreEmbeddedBrowserAfterReload()
+  void refreshSystemServices()
   void refreshCodexStatus()
   void refreshCcSwitchStatus()
   void refreshSogouStatus()
@@ -2777,6 +6066,9 @@ onMounted(() => {
     () => syncWellnessClock(),
     30_000,
   )
+  titlebarClockTimer = window.setInterval(() => {
+    now.value = new Date()
+  }, 1000)
   notificationPollTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
       void refreshUnreadNotifications()
@@ -2787,10 +6079,30 @@ onMounted(() => {
       void refreshMailNotifications()
     }
   }, MAIL_NOTIFICATION_POLL_MS)
+  systemServicesTimer = window.setInterval(() => {
+    if (
+      activeView.value === 'settings' &&
+      document.visibilityState === 'visible'
+    ) {
+      void refreshSystemServices()
+    }
+  }, 30_000)
+  zentaoPlanTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void advanceZentaoPlan()
+    }
+  }, ZENTAO_PLAN_TICK_MS)
+  void advanceZentaoPlan()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalShortcut)
+  window.removeEventListener('resize', scheduleAutomationBrowserBounds)
+  window.removeEventListener(
+    'scroll',
+    scheduleAutomationBrowserBounds,
+    true,
+  )
   window.removeEventListener(
     'workcove:storage-error',
     handleStorageError,
@@ -2801,6 +6113,14 @@ onBeforeUnmount(() => {
     handleVisibilityChange,
   )
   window.workCoveDesktop?.offEmbeddedBrowserAutomationOpen()
+  window.workCoveDesktop?.offAutomationBrowserCredentialFillRequest()
+  void hideAutomationBrowserSurface()
+  if (automationCredentialRequest.value) {
+    void completeAutomationCredentialFill({
+      cancelled: true,
+      message: '工作台已关闭，密码库填充已取消',
+    })
+  }
   if (toastTimer) window.clearTimeout(toastTimer)
   if (notificationPollTimer) {
     window.clearInterval(notificationPollTimer)
@@ -2808,13 +6128,26 @@ onBeforeUnmount(() => {
   if (mailNotificationPollTimer) {
     window.clearInterval(mailNotificationPollTimer)
   }
+  if (systemServicesTimer) {
+    window.clearInterval(systemServicesTimer)
+  }
   if (dayClockTimer) {
     window.clearInterval(dayClockTimer)
+  }
+  if (titlebarClockTimer) {
+    window.clearInterval(titlebarClockTimer)
+  }
+  if (zentaoPlanTimer) {
+    window.clearInterval(zentaoPlanTimer)
   }
   if (workFileSearchTimer !== null) {
     window.clearTimeout(workFileSearchTimer)
   }
   workFileSearchSequence += 1
+  if (mailSearchTimer !== null) {
+    window.clearTimeout(mailSearchTimer)
+  }
+  mailSearchSequence += 1
 })
 </script>
 
@@ -2940,8 +6273,10 @@ onBeforeUnmount(() => {
                   activeView === 'databases' ||
                   activeView === 'servers' ||
                   activeView === 'deployments' ||
+                  activeView === 'jenkins' ||
                   activeView === 'zentaoBugs' ||
                   activeView === 'codeReviews' ||
+                  activeView === 'automationCases' ||
                   activeView === 'testEnvironments',
               }"
               type="button"
@@ -3093,6 +6428,14 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   role="menuitem"
+                  @click="openAccountSecuritySettings"
+                >
+                  <KeyRound :size="15" />
+                  修改密码
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   @click="handleSwitchAccount"
                 >
                   <ArrowLeftRight :size="15" />
@@ -3135,22 +6478,22 @@ onBeforeUnmount(() => {
                   v-model="searchQuery"
                   type="search"
                   aria-label="全局搜索"
-                  placeholder="搜索页面、任务、文件…"
+                  placeholder="搜索页面、任务、邮件、文件…"
                 />
-                <kbd aria-label="快捷键 Command K">
-                  <span aria-hidden="true">⌘</span>
-                  <span>K</span>
+                <kbd :aria-label="`快捷键 ${globalSearchShortcutDisplay}`">
+                  {{ globalSearchShortcutDisplay }}
                 </kbd>
 
                 <div v-if="searchQuery.trim()" class="search-results">
                   <p
                     v-if="
                       searchResults.length === 0 &&
-                      !workFileSearchLoading
+                      !workFileSearchLoading &&
+                      !mailSearchLoading
                     "
                     class="search-empty"
                   >
-                    没有找到相关页面、资源或工作目录文件
+                    没有找到相关页面、资源、邮件或文件
                   </p>
                   <div
                     v-if="workFileSearchLoading"
@@ -3158,6 +6501,13 @@ onBeforeUnmount(() => {
                   >
                     <UiFidgetSpinner :size="13" />
                     正在搜索工作目录…
+                  </div>
+                  <div
+                    v-if="mailSearchLoading"
+                    class="search-results__status"
+                  >
+                    <UiFidgetSpinner :size="13" />
+                    正在搜索邮件…
                   </div>
                   <button
                     v-for="result in searchResults"
@@ -3169,8 +6519,22 @@ onBeforeUnmount(() => {
                         : undefined
                     "
                     @click="handleSearchSelection(result)"
+                    @contextmenu.prevent.stop="
+                      openWorkFileContextMenu($event, result)
+                    "
                   >
-                    <component :is="result.icon" :size="15" />
+                    <ShortcutVisual
+                      v-if="result.iconUrls?.length"
+                      :sources="result.iconUrls"
+                      :mode="
+                        result.kind === 'application' ||
+                        result.kind === 'database'
+                          ? 'application'
+                          : 'website'
+                      "
+                      :size="22"
+                    />
+                    <component v-else :is="result.icon" :size="15" />
                     <span class="search-result__copy">
                       <strong>{{ result.title }}</strong>
                       <small>{{ result.subtitle }}</small>
@@ -3258,8 +6622,26 @@ onBeforeUnmount(() => {
                         :title="entry.subtitle"
                         @click="openSearchHistoryEntry(entry)"
                       >
-                        <span class="search-history-item__icon">
+                        <span
+                          class="search-history-item__icon"
+                          :class="{
+                            'search-history-item__icon--visual':
+                              searchHistoryIconUrls(entry).length > 0,
+                          }"
+                        >
+                          <ShortcutVisual
+                            v-if="searchHistoryIconUrls(entry).length"
+                            :sources="searchHistoryIconUrls(entry)"
+                            :mode="
+                              entry.kind === 'application' ||
+                              entry.kind === 'database'
+                                ? 'application'
+                                : 'website'
+                            "
+                            :size="24"
+                          />
                           <component
+                            v-else
                             :is="
                               entry.kind === 'view'
                                 ? viewSearchIcons[
@@ -3411,6 +6793,7 @@ onBeforeUnmount(() => {
           </header>
 
           <div
+            ref="contentScroll"
             class="content-scroll"
             :class="{ 'content-scroll--codex': activeView === 'codex' }"
           >
@@ -3419,11 +6802,17 @@ onBeforeUnmount(() => {
               :class="{
                 'content-frame--codex': activeView === 'codex',
                 'content-frame--database': activeView === 'databases',
+                'content-frame--codeReviews':
+                  activeView === 'codeReviews',
                 'content-frame--mail': activeView === 'mail',
+                'content-frame--jenkins': activeView === 'jenkins',
               }"
             >
               <header
-                v-if="activeView !== 'codex'"
+                v-if="
+                  activeView !== 'codex' &&
+                  activeView !== 'settings'
+                "
                 class="page-heading"
                 :class="{ 'page-heading--workbench': activeView === 'overview' }"
               >
@@ -3446,18 +6835,32 @@ onBeforeUnmount(() => {
                 :assistant-icon="codexIconDataUrl"
                 :user-tasks="workspaceTasks"
                 :search-history-open="searchHistoryOpen"
+                :search-request="
+                  pageSearchRequest?.targetView === 'codex'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
                 @user-task-update="applyUserTaskExecution"
                 @repair-task-created="createCodexTestRepairTask"
                 @open-zentao-bug="openZentaoBugFromCodex"
                 @open-code-review="openCodeReview"
+                @open-work-note="openCalendarNote"
+                @open-url="openCodexLink"
                 @task-panel-visibility="handleCodexTaskPanelVisibility"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <ServerManagement
                 v-if="serverManagementMounted"
                 v-show="activeView === 'servers'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'servers'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <WorkbenchHome
@@ -3470,37 +6873,98 @@ onBeforeUnmount(() => {
               <WebsiteLibrary
                 v-else-if="activeView === 'websites'"
                 @notify="notify"
+                @open-embedded-browser="handleOpenEmbeddedBrowser"
               />
 
               <ApplicationLibrary
                 v-else-if="activeView === 'apps'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'apps'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <WorkDirectoryLibrary
                 v-else-if="activeView === 'workDirectories'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'workDirectories'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <GitRepositoryLibrary
                 v-else-if="activeView === 'gitRepositories'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'gitRepositories'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @commit-repository="commitGitRepository"
                 @solve-conflicts="solveGitConflicts"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <DatabaseWorkspace
                 v-else-if="activeView === 'databases'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'databases'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <DeploymentLibrary
                 v-else-if="activeView === 'deployments'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'deployments'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
+              />
+
+              <JenkinsLibrary
+                v-else-if="activeView === 'jenkins'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'jenkins'
+                    ? pageSearchRequest
+                    : null
+                "
+                @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
+              />
+
+              <AutomationCaseLibrary
+                v-else-if="activeView === 'automationCases'"
+                @notify="notify"
+                @open-git-repositories="selectView('gitRepositories')"
+                @open-platform="
+                  handleOpenEmbeddedBrowser({
+                    url: $event,
+                    title: 'NTAP 通用自动化测试平台',
+                  })
+                "
               />
 
               <TestEnvironmentLibrary
                 v-else-if="activeView === 'testEnvironments'"
+                :search-request="
+                  pageSearchRequest?.targetView === 'testEnvironments'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <ZentaoBugLibrary
@@ -3509,10 +6973,14 @@ onBeforeUnmount(() => {
                 @notify="notify"
                 @solve-bug="solveZentaoBug"
                 @solve-bugs="solveZentaoBugs"
+                @continue-manual-bug="continueManualZentaoBug"
                 @test-bug="testZentaoBug"
+                @develop-automation-case="developZentaoAutomationCase"
                 @repair-failed-test="repairFailedZentaoTest"
                 @open-codex="openCodexSession"
+                @open-embedded-browser="handleOpenEmbeddedBrowser"
                 @open-bug-handled="clearZentaoBugOpenRequest"
+                @restart-plan="restartZentaoPlan"
               />
 
               <CodeReviewLibrary
@@ -3528,6 +6996,11 @@ onBeforeUnmount(() => {
                 v-else-if="activeView === 'tasks'"
                 :tasks="workspaceTasks"
                 :projects="codexProjectOptions"
+                :search-request="
+                  pageSearchRequest?.targetView === 'tasks'
+                    ? pageSearchRequest
+                    : null
+                "
                 @create="createTask"
                 @update="updateTask"
                 @delete="deleteTask"
@@ -3535,13 +7008,20 @@ onBeforeUnmount(() => {
                 @execute="executeWorkTask"
                 @execute-batch="executeWorkTasks"
                 @open-codex="openCodexSession"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <WorkNotes
                 v-else-if="activeView === 'notes'"
                 ref="notesWorkspace"
+                :search-request="
+                  pageSearchRequest?.targetView === 'notes'
+                    ? pageSearchRequest
+                    : null
+                "
                 @notify="notify"
                 @send-to-codex="solveNoteWithCodex"
+                @search-request-handled="clearPageSearchRequest"
               />
 
               <WorkVault
@@ -3552,7 +7032,9 @@ onBeforeUnmount(() => {
 
               <MailWorkspace
                 v-else-if="activeView === 'mail'"
+                :search-request="mailOpenRequest"
                 @notify="notify"
+                @search-request-handled="clearMailOpenRequest"
               />
 
               <CalendarPage
@@ -3614,29 +7096,79 @@ onBeforeUnmount(() => {
               />
 
               <section v-else-if="activeView === 'settings'" class="settings-page">
-                <div class="settings-group">
-                  <header>
-                    <h2>外观</h2>
+                <aside class="settings-sidebar" aria-label="设置分类">
+                  <header class="settings-sidebar__heading">
+                    <h1>设置</h1>
                   </header>
-                  <div class="appearance-row">
-                    <div>
-                      <strong>颜色模式</strong>
-                      <span>选择工作台使用浅色或深色外观。</span>
-                    </div>
+                  <UiSearchInput
+                    v-model="settingsSearchQuery"
+                    label="搜索设置"
+                    placeholder="搜索设置"
+                    clearable
+                  />
+                  <nav class="settings-sidebar__groups">
+                    <section
+                      v-for="group in filteredSettingsNavigation"
+                      :key="group.id"
+                      class="settings-sidebar__group"
+                    >
+                      <h2>{{ group.label }}</h2>
+                      <button
+                        v-for="item in group.items"
+                        :key="item.id"
+                        type="button"
+                        :aria-current="
+                          settingsSection === item.id
+                            ? 'page'
+                            : undefined
+                        "
+                        :class="{
+                          'settings-sidebar__item--active':
+                            settingsSection === item.id,
+                        }"
+                        @click="selectSettingsSection(item.id)"
+                      >
+                        <component :is="item.icon" :size="16" />
+                        <span>
+                          <strong>{{ item.label }}</strong>
+                        </span>
+                      </button>
+                    </section>
+                    <p
+                      v-if="filteredSettingsNavigation.length === 0"
+                      class="settings-sidebar__empty"
+                    >
+                      没有匹配的设置分类
+                    </p>
+                  </nav>
+                </aside>
+
+                <main ref="settingsContent" class="settings-content">
+                  <header class="settings-content__heading">
+                    <h2>{{ activeSettingsMeta.title }}</h2>
+                    <p>{{ activeSettingsMeta.description }}</p>
+                  </header>
+
+                <SettingsCard
+                  v-show="settingsSection === 'appearance'"
+                  title="外观"
+                >
+                  <SettingsRow
+                    title="颜色模式"
+                    description="选择工作台使用浅色或深色外观。"
+                  >
                     <UiSegmentedControl
                       :model-value="themeStore.preference"
                       :items="themeOptions"
                       aria-label="颜色模式"
                       @update:model-value="setThemePreference"
                     />
-                  </div>
-                  <div class="appearance-row">
-                    <div>
-                      <strong>字体风格</strong>
-                      <span>
-                        字体选择会全局生效，并同步保存到当前账号。
-                      </span>
-                    </div>
+                  </SettingsRow>
+                  <SettingsRow
+                    title="字体风格"
+                    description="字体选择会全局生效，并同步保存到当前账号。"
+                    control-width="form"
+                  >
                     <div class="appearance-font-control">
                       <UiSelect
                         :model-value="themeStore.fontPreference"
@@ -3650,14 +7182,11 @@ onBeforeUnmount(() => {
                         检查当前分支、工作区与通知去重实现
                       </span>
                     </div>
-                  </div>
-                  <div class="appearance-row">
-                    <div>
-                      <strong>导航展开方式</strong>
-                      <span>
-                        正常模式可同时展开多个分组，手风琴模式一次只展开一个。
-                      </span>
-                    </div>
+                  </SettingsRow>
+                  <SettingsRow
+                    title="导航展开方式"
+                    description="正常模式可同时展开多个分组，手风琴模式一次只展开一个。"
+                  >
                     <UiSegmentedControl
                       :model-value="navigationMode"
                       :items="navigationModeOptions"
@@ -3666,36 +7195,62 @@ onBeforeUnmount(() => {
                         setNavigationMode($event as NavigationMode)
                       "
                     />
-                  </div>
-                </div>
+                  </SettingsRow>
+                </SettingsCard>
 
-                <ScreensaverSettings @notify="notify" />
+                <ScreensaverSettings
+                  v-show="settingsSection === 'appearance'"
+                  @notify="notify"
+                />
 
-                <div class="settings-group">
-                  <header>
-                    <h2>通用</h2>
-                  </header>
-                  <label class="setting-row">
-                    <div>
-                      <strong>登录后打开工作台</strong>
-                      <span>每次进入工作台时先显示今天的工作。</span>
-                    </div>
-                    <input v-model="launchOnLogin" type="checkbox" />
-                  </label>
-                  <label class="setting-row">
-                    <div>
-                      <strong>紧凑侧边栏</strong>
-                      <span>压缩导航宽度与间距，同时保留图标和名称。</span>
-                    </div>
-                    <input v-model="compactSidebar" type="checkbox" />
-                  </label>
-                  <div class="setting-row">
-                    <div>
-                      <strong>密码库自动上锁</strong>
-                      <span>
-                        解锁密码库后，达到所选时间自动重新上锁，默认 1 小时。
-                      </span>
-                    </div>
+                <SettingsCard
+                  v-show="settingsSection === 'shortcuts'"
+                  title="全局搜索"
+                >
+                  <GlobalSearchHotkeySettings
+                    :model-value="globalSearchShortcut"
+                    :double-shift-enabled="doubleShiftSearchEnabled"
+                    @update:model-value="
+                      globalSearchShortcut =
+                        normalizeGlobalSearchShortcut($event)
+                    "
+                    @update:double-shift-enabled="
+                      doubleShiftSearchEnabled = $event
+                    "
+                  />
+                </SettingsCard>
+
+                <SettingsCard
+                  v-show="settingsSection === 'general'"
+                  title="通用"
+                >
+                  <SettingsRow
+                    as="label"
+                    title="登录后打开工作台"
+                    description="每次进入工作台时先显示今天的工作。"
+                  >
+                    <input
+                      v-model="launchOnLogin"
+                      data-settings-switch
+                      type="checkbox"
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    as="label"
+                    title="紧凑侧边栏"
+                    description="压缩导航宽度与间距，同时保留图标和名称。"
+                  >
+                    <input
+                      v-model="compactSidebar"
+                      data-settings-switch
+                      type="checkbox"
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="密码库自动上锁"
+                    description="解锁密码库后，达到所选时间自动重新上锁，默认 1 小时。"
+                    control-width="form"
+                  >
                     <UiSelect
                       class="setting-row__select"
                       :model-value="String(vaultUnlockMinutes)"
@@ -3703,85 +7258,200 @@ onBeforeUnmount(() => {
                       aria-label="密码库自动上锁时间"
                       @update:model-value="setVaultUnlockMinutes"
                     />
-                  </div>
-                </div>
+                  </SettingsRow>
+                </SettingsCard>
+
+                <AccountSecuritySettings
+                  v-show="settingsSection === 'security'"
+                  :email="session.email"
+                  @notify="notify"
+                />
+
+                <AgentEngineSettings
+                  v-show="settingsSection === 'assistant'"
+                  @notify="notify"
+                  @saved="refreshCodexStatus"
+                />
 
                 <CodexIdentitySettings
+                  v-show="settingsSection === 'assistant'"
                   v-model:name="codexDisplayName"
                   v-model:icon-data-url="codexIconDataUrl"
                 />
 
-                <div class="settings-group">
-                  <header>
-                    <h2>数据与集成</h2>
-                  </header>
-                  <div class="setting-row">
-                    <span
-                      class="setting-integration-icon setting-integration-icon--asset setting-integration-icon--glyph"
-                      aria-hidden="true"
+                <SettingsCard
+                  v-show="settingsSection === 'services'"
+                  title="服务监控"
+                  :description="
+                    `${systemServicesSummary} · ${formatSystemServicesCheckedAt()}`
+                  "
+                >
+                  <template #actions>
+                    <UiButton
+                      size="sm"
+                      :loading="systemServicesLoading"
+                      :disabled="systemServicesLoading"
+                      @click="refreshSystemServices"
                     >
-                      <img :src="mysqlIcon" alt="" />
-                    </span>
-                    <div class="setting-row__copy">
-                      <strong>数据库</strong>
-                      <span>MySQL · 127.0.0.1:3306</span>
-                    </div>
-                    <span
-                      class="setting-status"
-                      :class="databaseStatusClass"
-                    >
-                      {{ databaseStatusText }}
-                    </span>
+                      <RefreshCw
+                        v-if="!systemServicesLoading"
+                        :size="13"
+                      />
+                      刷新
+                    </UiButton>
+                  </template>
+                  <p
+                    v-if="systemServicesError"
+                    class="service-monitor__error"
+                    role="alert"
+                  >
+                    <CircleAlert :size="13" />
+                    {{ systemServicesError }}
+                  </p>
+                  <div
+                    v-if="
+                      systemServicesLoading &&
+                      systemServices.length === 0
+                    "
+                    class="service-monitor__state"
+                  >
+                    <UiFidgetSpinner :size="16" />
+                    正在检测本地服务
                   </div>
-                  <div class="setting-row">
-                    <span
-                      class="setting-integration-icon setting-integration-icon--asset"
-                      aria-hidden="true"
+                  <div
+                    v-else-if="systemServices.length"
+                    class="service-monitor__list"
+                    aria-live="polite"
+                  >
+                    <article
+                      v-for="service in systemServices"
+                      :key="service.id"
+                      class="service-monitor__row"
                     >
-                      <img :src="codexIcon" alt="" />
-                    </span>
-                    <div class="setting-row__copy">
+                      <span
+                        class="service-monitor__status"
+                        :class="{
+                          'service-monitor__status--up':
+                            service.status === 'UP',
+                          'service-monitor__status--down':
+                            service.status !== 'UP',
+                        }"
+                      >
+                        <i aria-hidden="true" />
+                        {{
+                          service.status === 'UP'
+                            ? '已启动'
+                            : '未启动'
+                        }}
+                      </span>
+                      <div class="service-monitor__copy">
+                        <strong>{{ service.name }}</strong>
+                        <span>{{ service.endpoint }}</span>
+                      </div>
+                      <dl class="service-monitor__meta">
+                        <div>
+                          <dt>版本</dt>
+                          <dd>
+                            {{ systemServiceVersionLabel(service) }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>最近启动</dt>
+                          <dd>
+                            {{ formatSystemServiceStartedAt(service) }}
+                          </dd>
+                        </div>
+                      </dl>
+                    </article>
+                  </div>
+                  <p v-else class="service-monitor__state">
+                    暂无监控数据
+                  </p>
+                </SettingsCard>
+
+                <DiskCleanupSettings
+                  v-show="settingsSection === 'storage'"
+                />
+
+                <SettingsCard
+                  v-show="settingsSection === 'integrations'"
+                  title="数据与集成"
+                >
+                  <SettingsRow>
+                    <template #leading>
+                      <span
+                        class="setting-integration-icon setting-integration-icon--asset"
+                        aria-hidden="true"
+                      >
+                        <img :src="codexIcon" alt="" />
+                      </span>
+                    </template>
+                    <template #copy>
                       <strong>Codex</strong>
                       <span :title="codexDetail">{{ codexDetail }}</span>
-                    </div>
+                    </template>
                     <span
                       class="setting-status"
                       :class="localIntegrationStatusClass(codexStatus)"
                     >
                       {{ codexStatusText }}
                     </span>
-                  </div>
-                  <div class="setting-row">
+                  </SettingsRow>
+                  <SettingsRow>
+                    <template #leading>
+                      <span
+                        class="setting-integration-icon setting-integration-icon--glyph"
+                        aria-hidden="true"
+                      >
+                        <Terminal :size="16" />
+                      </span>
+                    </template>
+                    <template #copy>
+                      <strong>DSH</strong>
+                      <span :title="dshDetail">{{ dshDetail }}</span>
+                    </template>
                     <span
-                      class="setting-integration-icon setting-integration-icon--asset"
-                      aria-hidden="true"
+                      class="setting-status"
+                      :class="localIntegrationStatusClass(dshStatus)"
                     >
-                      <img :src="ccSwitchIcon" alt="" />
+                      {{ localIntegrationStatusText(dshStatus) }}
                     </span>
-                    <div class="setting-row__copy">
+                  </SettingsRow>
+                  <SettingsRow>
+                    <template #leading>
+                      <span
+                        class="setting-integration-icon setting-integration-icon--asset"
+                        aria-hidden="true"
+                      >
+                        <img :src="ccSwitchIcon" alt="" />
+                      </span>
+                    </template>
+                    <template #copy>
                       <strong>CC Switch</strong>
                       <span :title="ccSwitchDetail">
                         {{ ccSwitchDetail }}
                       </span>
-                    </div>
+                    </template>
                     <span
                       class="setting-status"
                       :class="localIntegrationStatusClass(ccSwitchStatus)"
                     >
                       {{ ccSwitchStatusText }}
                     </span>
-                  </div>
-                  <div class="setting-row">
-                    <span
-                      class="setting-integration-icon setting-integration-icon--asset"
-                      aria-hidden="true"
-                    >
-                      <img :src="sogouInputIcon" alt="" />
-                    </span>
-                    <div class="setting-row__copy">
+                  </SettingsRow>
+                  <SettingsRow>
+                    <template #leading>
+                      <span
+                        class="setting-integration-icon setting-integration-icon--asset"
+                        aria-hidden="true"
+                      >
+                        <img :src="sogouInputIcon" alt="" />
+                      </span>
+                    </template>
+                    <template #copy>
                       <strong>搜狗输入法</strong>
                       <span :title="sogouDetail">{{ sogouDetail }}</span>
-                    </div>
+                    </template>
                     <div class="setting-integration-actions">
                       <UiButton
                         size="sm"
@@ -3798,28 +7468,27 @@ onBeforeUnmount(() => {
                         {{ sogouStatusText }}
                       </span>
                     </div>
-                  </div>
-                </div>
+                  </SettingsRow>
+                </SettingsCard>
 
-                <div class="settings-group">
-                  <header>
-                    <h2>版本信息</h2>
-                  </header>
-                  <div class="setting-row">
-                    <div>
-                      <strong>{{ PRODUCT_NAME }}</strong>
-                      <span>本地优先的个人工作平台</span>
-                    </div>
+                <SettingsCard
+                  v-show="settingsSection === 'about'"
+                  title="版本信息"
+                >
+                  <SettingsRow
+                    :title="PRODUCT_NAME"
+                    description="本地优先的个人工作平台"
+                  >
                     <span class="setting-version">
                       {{ PRODUCT_VERSION_LABEL }}
                     </span>
-                  </div>
-                </div>
+                  </SettingsRow>
+                </SettingsCard>
 
-                <div class="settings-group">
-                  <header>
-                    <h2>设计系统</h2>
-                  </header>
+                <SettingsCard
+                  v-show="settingsSection === 'about'"
+                  title="设计系统"
+                >
                   <button
                     class="settings-navigation"
                     type="button"
@@ -3832,7 +7501,7 @@ onBeforeUnmount(() => {
                     </span>
                     <span class="settings-navigation__copy">
                       <strong>样式规范</strong>
-                      <small>颜色、字体、控件、弹窗和快捷图标规则</small>
+                      <small>颜色、字体、设置卡片、控件、弹窗和图标规则</small>
                     </span>
                     <ChevronRight
                       class="settings-navigation__chevron"
@@ -3840,13 +7509,15 @@ onBeforeUnmount(() => {
                       :size="16"
                     />
                   </button>
-                  <Transition name="style-guide">
-                    <StyleGuidePanel
-                      v-if="styleGuideOpen"
-                      id="style-guide-panel"
-                    />
-                  </Transition>
-                </div>
+                </SettingsCard>
+                <Transition name="style-guide">
+                  <StyleGuidePanel
+                    v-if="styleGuideOpen"
+                    v-show="settingsSection === 'about'"
+                    id="style-guide-panel"
+                  />
+                </Transition>
+                </main>
               </section>
             </div>
           </div>
@@ -3856,12 +7527,18 @@ onBeforeUnmount(() => {
       <WellnessReminderBar />
 
       <footer class="app-footer">
+        <div class="app-footer__codex-progress">
+          <CodexFooterProgress
+            :sessions="codexStore.sessions"
+            @open-task="openCodexSession"
+          />
+        </div>
         <div class="app-footer__meta">
           <span
             class="app-footer__copyright"
-            title="Copyright © 2026 panyong"
+            title="Copyright © 2026 Aiocloud"
           >
-            Copyright © 2026 panyong
+            Copyright © 2026 Aiocloud
           </span>
           <span
             class="app-footer__version"
@@ -3928,8 +7605,98 @@ onBeforeUnmount(() => {
         @continue="continueRestFromFooter"
       />
 
+      <UiDialog
+        v-if="automationCredentialRequest"
+        title="Codex 正在登录网站"
+        description="登录期间会显示内置浏览器；解锁或选择密码库条目后自动登录，并收回后台继续操作。"
+        size="wide"
+        height="tall"
+        scroll-mode="body"
+        @close="closeAutomationCredentialPicker"
+      >
+        <div class="automation-login">
+          <section class="automation-login__browser">
+            <header>
+              <Globe2 :size="14" />
+              <div>
+                <strong>
+                  {{ automationCredentialRequest.title || '网站登录' }}
+                </strong>
+                <span>{{ automationCredentialRequest.url }}</span>
+              </div>
+            </header>
+            <div
+              ref="automationBrowserSurface"
+              class="automation-login__surface"
+              aria-label="Codex 登录浏览器"
+            >
+              <UiFidgetSpinner :size="18" />
+              正在显示登录页面
+            </div>
+          </section>
+
+          <aside class="automation-login__credentials">
+            <div class="automation-login__site">
+              <KeyRound :size="15" />
+              <div>
+                <strong>登录凭据</strong>
+                <span>{{ automationCredentialRequest.origin }}</span>
+              </div>
+            </div>
+            <VaultPasswordPicker
+              :workspace-id="workspaceStore.activeWorkspaceId"
+              :selected-entry-id="automationCredentialEntryId"
+              :preferred-url="automationCredentialRequest.url"
+              :preferred-name="automationCredentialRequest.credentialName"
+              :default-category="automationCredentialDefaultCategory"
+              :default-entry-name="
+                automationCredentialRequest.title ||
+                automationCredentialRequest.origin
+              "
+              label="网站登录信息"
+              description="密码库会按条目关联的网址匹配当前网站；一个密码可以关联多个网站。"
+              :required="true"
+              auto-select
+              match-only
+              @select="fillAutomationCredential"
+              @busy="automationCredentialVaultBusy = $event"
+              @overlay="handleAutomationVaultOverlay"
+            />
+            <p
+              v-if="automationCredentialError"
+              class="automation-login__error"
+              role="alert"
+            >
+              {{ automationCredentialError }}
+            </p>
+          </aside>
+        </div>
+
+        <template #footer>
+          <div class="automation-login__footer">
+            <UiButton
+              size="lg"
+              :disabled="automationCredentialBusy"
+              @click="closeAutomationCredentialPicker"
+            >
+              取消登录
+            </UiButton>
+            <UiButton
+              v-if="automationCredentialError"
+              variant="primary"
+              size="lg"
+              :disabled="automationCredentialBusy"
+              @click="continueAutomationCredentialLogin"
+            >
+              已登录，继续
+            </UiButton>
+          </div>
+        </template>
+      </UiDialog>
+
       <EmbeddedBrowserDialog
         v-if="embeddedBrowserRequest"
+        ref="embeddedBrowserRef"
         :key="embeddedBrowserRequest.requestId"
         :url="embeddedBrowserRequest.url"
         :title="embeddedBrowserRequest.title"
@@ -3950,6 +7717,53 @@ onBeforeUnmount(() => {
         @manage="manageTestEnvironmentsFromPicker"
         @start="startZentaoTest"
       />
+
+      <Teleport to="body">
+        <div
+          v-if="workFileContextMenu"
+          ref="workFileContextMenuElement"
+          class="work-file-context-menu"
+          role="menu"
+          aria-label="文件操作"
+          :style="{
+            left: `${workFileContextMenu.x}px`,
+            top: `${workFileContextMenu.y}px`,
+          }"
+          @contextmenu.prevent
+        >
+          <header>
+            <FileText :size="14" aria-hidden="true" />
+            <span>
+              <strong>{{ workFileContextMenu.result.title }}</strong>
+              <small :title="workFileContextMenu.result.targetId">
+                {{ workFileContextMenu.result.targetId }}
+              </small>
+            </span>
+          </header>
+          <button
+            type="button"
+            role="menuitem"
+            @click="
+              revealSearchFile(workFileContextMenu.result)
+            "
+          >
+            <FolderOpen :size="14" />
+            在文件夹中打开
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            @click="
+              copySearchFileAbsolutePath(
+                workFileContextMenu.result,
+              )
+            "
+          >
+            <Copy :size="14" />
+            复制绝对路径
+          </button>
+        </div>
+      </Teleport>
 
       <Transition name="toast">
         <div v-if="toastMessage" class="app-toast" role="status">
@@ -4287,6 +8101,7 @@ onBeforeUnmount(() => {
 
 .app-footer {
   position: relative;
+  z-index: 40;
   display: flex;
   min-height: var(--app-footer-height);
   align-items: center;
@@ -4307,9 +8122,19 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.app-footer__codex-progress {
+  position: absolute;
+  top: 50%;
+  left: var(--space-4);
+  z-index: 30;
+  max-width: min(340px, calc(50% - 120px));
+  min-width: 0;
+  transform: translateY(-50%);
+}
+
 .app-footer__meta {
   display: flex;
-  max-width: calc(100% - 190px);
+  max-width: calc(100% - 460px);
   min-width: 0;
   align-items: baseline;
   justify-content: center;
@@ -4400,6 +8225,35 @@ onBeforeUnmount(() => {
 .app-footer__clock-action--update:hover {
   color: var(--text);
   background: var(--hover-bg);
+}
+
+@media (max-width: 620px) {
+  .app-footer {
+    justify-content: flex-end;
+    padding-inline: var(--space-3);
+  }
+
+  .app-footer__meta {
+    display: none;
+  }
+
+  .app-footer__codex-progress {
+    left: var(--space-3);
+    max-width: 40px;
+  }
+
+  .app-footer__actions {
+    position: static;
+    margin-left: auto;
+    transform: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .app-footer:has(.codex-footer-progress__summary)
+    .app-footer__meta {
+    display: none;
+  }
 }
 
 .workspace-main {
@@ -4494,6 +8348,7 @@ onBeforeUnmount(() => {
   font-size: var(--font-caption);
   font-weight: var(--weight-emphasis);
   line-height: 1;
+  white-space: nowrap;
   background: var(--canvas-raised);
   border: 1px solid var(--line);
   border-radius: var(--radius-badge);
@@ -4521,7 +8376,7 @@ onBeforeUnmount(() => {
 .search-results button {
   display: grid;
   min-height: 46px;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 6px 9px;
@@ -4566,6 +8421,77 @@ onBeforeUnmount(() => {
   color: var(--text-subtle);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.work-file-context-menu {
+  position: fixed;
+  z-index: 200;
+  display: flex;
+  width: 220px;
+  padding: 5px;
+  color: var(--text);
+  background: var(--dropdown-bg);
+  border: 1px solid var(--dropdown-border);
+  border-radius: var(--dropdown-radius);
+  box-shadow: var(--dropdown-shadow);
+  backdrop-filter: blur(20px) saturate(1.3);
+  flex-direction: column;
+}
+
+.work-file-context-menu > header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 7px 8px 8px;
+  color: var(--text-subtle);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.work-file-context-menu > header > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.work-file-context-menu > header strong,
+.work-file-context-menu > header small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-file-context-menu > header strong {
+  color: var(--text);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-emphasis);
+}
+
+.work-file-context-menu > header small {
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.work-file-context-menu > button {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 8px;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  text-align: left;
+  background: transparent;
+  border-radius: var(--radius-control);
+}
+
+.work-file-context-menu > button:hover,
+.work-file-context-menu > button:focus-visible {
+  color: var(--text);
+  background: var(--hover-bg);
+  outline: none;
 }
 
 .search-empty {
@@ -4674,6 +8600,10 @@ onBeforeUnmount(() => {
   background: var(--accent-soft);
   border-radius: var(--radius-control);
   place-items: center;
+}
+
+.search-history-item__icon--visual {
+  background: transparent;
 }
 
 .search-history-item__copy {
@@ -4997,8 +8927,8 @@ onBeforeUnmount(() => {
 
 .profile-popover__heading div {
   display: flex;
-  max-width: 128px;
   min-width: 0;
+  flex: 1;
   flex-direction: column;
 }
 
@@ -5038,6 +8968,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-account {
+  position: relative;
   display: grid;
   min-width: 0;
   flex: 0 0 auto;
@@ -5056,6 +8987,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-profile-area {
+  position: static;
   min-width: 0;
 }
 
@@ -5119,11 +9051,12 @@ onBeforeUnmount(() => {
 }
 
 .profile-popover.sidebar-profile-popover {
+  z-index: 30;
   top: auto;
-  right: auto;
+  right: 0;
   bottom: calc(100% + 8px);
   left: 0;
-  width: 220px;
+  width: auto;
 }
 
 .sidebar-settings-button {
@@ -5203,6 +9136,21 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex: 1;
   height: auto;
+}
+
+.content-frame.content-frame--jenkins {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.content-frame.content-frame--codeReviews {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 24px;
 }
 
 /* Page heading */
@@ -5448,8 +9396,7 @@ onBeforeUnmount(() => {
 .notes-editor h2,
 .calendar-board__header h2,
 .projects-header h2,
-.favorites-heading h2,
-.settings-group h2 {
+.favorites-heading h2 {
   margin: 0;
   color: #29302c;
   font-family: var(--font-sans);
@@ -6563,62 +10510,358 @@ onBeforeUnmount(() => {
 
 /* Settings */
 .settings-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
+  display: grid;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  grid-template-columns: minmax(190px, 220px) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-6);
   animation: content-arrive var(--duration-window) var(--ease-apple) both;
 }
 
-.settings-group {
+.settings-sidebar {
+  position: sticky;
+  top: var(--space-4);
+  display: flex;
+  max-height: calc(100dvh - 120px);
+  padding: var(--space-4);
   overflow: hidden;
+  flex-direction: column;
+  gap: var(--space-4);
   background: var(--canvas-raised);
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-panel);
   box-shadow: var(--shadow-panel);
 }
 
-.settings-group header {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--line-soft);
+.settings-sidebar__heading h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: var(--weight-strong);
+  line-height: 1.25;
 }
 
-.settings-group h2 {
+.settings-sidebar :deep(.ui-search-input) {
+  width: 100%;
+}
+
+.settings-sidebar__groups {
+  display: flex;
+  min-height: 0;
+  padding-right: 2px;
+  overflow-y: auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  scrollbar-width: thin;
+}
+
+.settings-sidebar__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-sidebar__group h2 {
+  padding: 0 8px;
+  margin: 0 0 4px;
+  color: var(--text-subtle);
+  font-size: 11px;
+  font-weight: var(--weight-emphasis);
+  line-height: 16px;
+}
+
+.settings-sidebar__group button {
+  display: grid;
+  width: 100%;
+  min-height: 36px;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  color: var(--text-muted);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  transition:
+    color var(--duration-fast) var(--ease-apple),
+    background var(--duration-fast) var(--ease-apple);
+}
+
+.settings-sidebar__group button:hover {
   color: var(--text);
+  background: var(--hover-bg);
+}
+
+.settings-sidebar__group button > svg {
+  color: var(--text-subtle);
+}
+
+.settings-sidebar__group button > span {
+  display: block;
+  min-width: 0;
+}
+
+.settings-sidebar__group button strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-sidebar__group button strong {
+  color: inherit;
   font-size: var(--font-body);
   font-weight: var(--weight-emphasis);
 }
 
-.setting-row {
+.settings-sidebar__group .settings-sidebar__item--active {
+  color: var(--text);
+  background: var(--selection-bg);
+}
+
+.settings-sidebar__group
+  .settings-sidebar__item--active
+  > svg {
+  color: var(--accent);
+}
+
+.settings-sidebar__empty {
+  padding: var(--space-3) 8px;
+  margin: 0;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+  text-align: center;
+}
+
+.settings-content {
   display: flex;
-  min-height: 62px;
+  min-width: 0;
+  max-width: 860px;
+  scroll-margin-top: var(--space-4);
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.settings-content__heading {
+  padding: 0 2px var(--space-1);
+}
+
+.settings-content__heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 28px;
+  font-weight: var(--weight-strong);
+  line-height: 1.25;
+}
+
+.settings-content__heading p {
+  margin: var(--space-2) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-body);
+  line-height: var(--line-body);
+}
+
+@media (max-width: 900px) {
+  .settings-page {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .settings-sidebar {
+    position: static;
+    max-height: none;
+    padding: var(--space-3);
+    gap: var(--space-3);
+  }
+
+  .settings-sidebar__heading h1 {
+    font-size: 18px;
+  }
+
+  .settings-sidebar__groups {
+    padding: 0 0 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .settings-sidebar__group {
+    display: contents;
+  }
+
+  .settings-sidebar__group h2 {
+    display: none;
+  }
+
+  .settings-sidebar__group button {
+    width: auto;
+    min-width: max-content;
+    min-height: 36px;
+    grid-template-columns: 16px auto;
+    padding: 5px 8px;
+  }
+
+  .settings-content {
+    max-width: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .settings-page {
+    gap: var(--space-3);
+  }
+
+  .settings-sidebar {
+    padding: 10px;
+  }
+
+  .settings-content__heading h2 {
+    font-size: 24px;
+  }
+}
+
+.service-monitor__error,
+.service-monitor__state {
+  display: flex;
+  min-height: 64px;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-5);
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  margin: 0;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.service-monitor__error {
+  justify-content: flex-start;
+  color: var(--system-red);
+  background: color-mix(
+    in srgb,
+    var(--system-red) 5%,
+    transparent
+  );
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.service-monitor__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.service-monitor__row {
+  display: grid;
+  min-height: 70px;
+  align-items: center;
+  grid-template-columns:
+    auto minmax(140px, 1fr)
+    minmax(300px, auto);
+  gap: var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--line-soft);
 }
 
-.setting-row:last-child {
+.service-monitor__row:last-child {
   border-bottom: 0;
 }
 
-.setting-row > div {
+.service-monitor__status {
+  display: inline-flex;
+  min-width: 64px;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.service-monitor__status i {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.service-monitor__status--up {
+  color: var(--system-green);
+}
+
+.service-monitor__copy {
   display: flex;
   min-width: 0;
   flex-direction: column;
 }
 
-.setting-row > .setting-row__copy {
-  flex: 1;
+.service-monitor__copy strong {
+  color: var(--text);
+  font-size: var(--font-body);
+  font-weight: var(--weight-emphasis);
 }
 
-.setting-row > .setting-row__select {
+.service-monitor__copy span {
+  margin-top: var(--space-1);
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.service-monitor__meta {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.service-monitor__meta > div {
   display: flex;
-  width: 180px;
-  flex: 0 0 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.service-monitor__meta dt {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.service-monitor__meta dd {
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .service-monitor__row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .service-monitor__meta {
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  }
+}
+
+.setting-row__select {
+  display: flex;
+  width: 100%;
   flex-direction: row;
 }
 
-.setting-row > .setting-integration-icon {
+.setting-integration-icon {
   display: grid;
   width: 30px;
   height: 30px;
@@ -6632,12 +10875,12 @@ onBeforeUnmount(() => {
   place-items: center;
 }
 
-.setting-row > .setting-integration-icon--asset {
+.setting-integration-icon--asset {
   background: transparent;
   border-color: transparent;
 }
 
-.setting-row > .setting-integration-icon--glyph {
+.setting-integration-icon--glyph {
   padding: 1px;
 }
 
@@ -6649,25 +10892,7 @@ onBeforeUnmount(() => {
   object-fit: contain;
 }
 
-.setting-row > div span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.setting-row strong {
-  color: var(--text);
-  font-size: var(--font-body);
-  font-weight: var(--weight-emphasis);
-}
-
-.setting-row span {
-  margin-top: var(--space-1);
-  color: var(--text-subtle);
-  font-size: var(--font-caption);
-}
-
-.setting-row > .setting-integration-actions {
+.setting-integration-actions {
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-2);
@@ -6678,37 +10903,6 @@ onBeforeUnmount(() => {
   margin-top: 0;
   overflow: visible;
   text-overflow: clip;
-}
-
-.setting-row input[type="checkbox"] {
-  width: 32px;
-  height: 18px;
-  margin: 0;
-  appearance: none;
-  background: var(--segmented-track);
-  border-radius: 999px;
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 10%);
-  transition: background var(--duration-fast) var(--ease-apple);
-}
-
-.setting-row input[type="checkbox"]::after {
-  display: block;
-  width: 14px;
-  height: 14px;
-  margin: 2px;
-  content: "";
-  background: var(--control-bg);
-  border-radius: 50%;
-  box-shadow: var(--shadow-control);
-  transition: transform var(--duration-fast) var(--ease-apple);
-}
-
-.setting-row input[type="checkbox"]:checked {
-  background: var(--accent);
-}
-
-.setting-row input[type="checkbox"]:checked::after {
-  transform: translateX(14px);
 }
 
 .setting-version {
@@ -6889,6 +11083,12 @@ onBeforeUnmount(() => {
 
   .content-frame.content-frame--mail .mail-workspace {
     min-height: 560px;
+  }
+
+  .content-frame.content-frame--jenkins {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
   }
 
   .page-heading {
@@ -7081,48 +11281,18 @@ onBeforeUnmount(() => {
   }
 }
 
-/* Theme switch */
-.appearance-row {
-  display: flex;
-  min-height: 72px;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-6);
-  padding: var(--space-3) var(--space-4);
-}
-
-.appearance-row > div:first-child {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-}
-
-.appearance-row strong {
-  color: var(--text);
-  font-size: var(--font-body);
-  font-weight: var(--weight-emphasis);
-}
-
-.appearance-row span {
-  margin-top: var(--space-1);
-  color: var(--text-subtle);
-  font-size: var(--font-caption);
-}
-
 .appearance-font-control {
   display: flex;
-  width: 320px;
-  max-width: 100%;
-  flex: 0 0 auto;
+  width: 100%;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
 }
 
 .appearance-font-control :deep(.ui-select) {
   width: 100%;
 }
 
-.appearance-row .appearance-font-preview {
+.appearance-font-preview {
   overflow: hidden;
   margin: 0;
   color: var(--text-muted);
@@ -7349,7 +11519,6 @@ html[data-theme="light"] {
   .calendar-board__header h2,
   .projects-header h2,
   .favorites-heading h2,
-  .settings-group h2,
   .workbench-window h3 {
     color: var(--text);
   }
@@ -7531,14 +11700,6 @@ html[data-theme="light"] {
   .bookmark-card__icon {
     color: var(--accent);
     background: var(--accent-soft);
-  }
-
-  .settings-group header {
-    background: #f6f8fa;
-  }
-
-  .setting-row input[type="checkbox"]:checked {
-    background: var(--accent);
   }
 
   .setting-status {
@@ -7725,7 +11886,6 @@ html[data-theme="dark"] {
 .calendar-board__header h2,
 .projects-header h2,
 .favorites-heading h2,
-.settings-group h2,
 .workbench-window h3 {
   color: #f0f6fc;
 }
@@ -8227,46 +12387,8 @@ html[data-theme="dark"] {
   color: #6e7681;
 }
 
-.settings-group {
-  background: var(--canvas-raised);
-}
-
-.settings-group header {
-  border-bottom-color: var(--line-soft);
-}
-
-.setting-row {
-  border-bottom-color: var(--line-soft);
-}
-
-.setting-row strong {
-  color: var(--text);
-}
-
-.setting-row span {
-  color: var(--text-subtle);
-}
-
-.setting-row > .setting-integration-icon {
+.setting-integration-icon {
   color: var(--asset-tile-icon);
-}
-
-.setting-row input[type="checkbox"] {
-  background: var(--segmented-track);
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 35%);
-}
-
-.setting-row input[type="checkbox"]::after {
-  background: var(--control-bg);
-  box-shadow: var(--shadow-control);
-}
-
-.setting-row input[type="checkbox"]:checked {
-  background: var(--system-blue);
-}
-
-.setting-row input[type="checkbox"]:checked::after {
-  background: #fff;
 }
 
 .setting-status {
@@ -8295,14 +12417,6 @@ html[data-theme="dark"] {
   background: rgb(0 0 0 / 35%);
 }
 
-.appearance-row strong {
-  color: var(--text);
-}
-
-.appearance-row span {
-  color: var(--text-subtle);
-}
-
 .theme-segmented {
   background: #0d1117;
   border-color: rgb(240 246 252 / 8%);
@@ -8325,23 +12439,137 @@ html[data-theme="dark"] {
 }
 }
 
+.automation-login {
+  display: grid;
+  min-height: 460px;
+  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.85fr);
+  gap: var(--space-4);
+  padding: 0 var(--space-5) var(--space-5);
+}
+
+.automation-login__browser {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--canvas-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+}
+
+.automation-login__browser > header {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  color: var(--icon);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.automation-login__browser > header > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.automation-login__browser > header strong,
+.automation-login__browser > header span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.automation-login__browser > header strong {
+  color: var(--text);
+  font-size: var(--font-caption);
+}
+
+.automation-login__browser > header span {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.automation-login__surface {
+  display: grid;
+  min-height: 390px;
+  flex: 1;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  place-content: center;
+}
+
+.automation-login__credentials {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.automation-login__site {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  color: var(--text-muted);
+  background: var(--surface-inset);
+  border-radius: var(--radius-control);
+}
+
+.automation-login__site > svg {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.automation-login__site > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.automation-login__site strong,
+.automation-login__site span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.automation-login__site strong {
+  color: var(--text);
+  font-size: var(--font-caption);
+}
+
+.automation-login__site span {
+  color: var(--text-subtle);
+  font-size: var(--font-caption);
+}
+
+.automation-login__error {
+  margin: 0;
+  color: var(--system-red);
+  font-size: var(--font-caption);
+}
+
+.automation-login__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@media (max-width: 980px) {
+  .automation-login {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .automation-login__surface {
+    min-height: 320px;
+  }
+}
+
 @media (max-width: 760px) {
-  .setting-row:has(.setting-row__select) {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .setting-row > .setting-row__select {
-    width: 100%;
-  }
-
-  .appearance-row {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 12px;
-  }
-
   .theme-segmented {
     width: 100%;
     flex-basis: auto;

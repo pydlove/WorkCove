@@ -23,7 +23,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Repository
@@ -203,10 +206,10 @@ public class JdbcVaultRepository
     public List<VaultEntry> findEntriesByOwnerIdAndWorkspaceId(
             long ownerId,
             String workspaceId) {
-        return jdbc.query(
+        List<VaultEntry> entries = jdbc.query(
                 """
                 SELECT id, owner_id, workspace_id, name, username,
-                       password_ciphertext, url, category, notes,
+                       password_ciphertext, category, notes,
                        created_at, updated_at
                 FROM vault_entry
                 WHERE owner_id = ? AND workspace_id = ?
@@ -215,6 +218,7 @@ public class JdbcVaultRepository
                 ENTRY_MAPPER,
                 ownerId,
                 workspaceId);
+        return attachUrls(entries, ownerId, workspaceId);
     }
 
     @Override
@@ -225,7 +229,7 @@ public class JdbcVaultRepository
         return jdbc.query(
                 """
                 SELECT id, owner_id, workspace_id, name, username,
-                       password_ciphertext, url, category, notes,
+                       password_ciphertext, category, notes,
                        created_at, updated_at
                 FROM vault_entry
                 WHERE id = ? AND owner_id = ? AND workspace_id = ?
@@ -233,11 +237,22 @@ public class JdbcVaultRepository
                 ENTRY_MAPPER,
                 id,
                 ownerId,
-                workspaceId).stream().findFirst();
+                workspaceId)
+                .stream()
+                .findFirst()
+                .map(entry -> attachUrls(
+                        List.of(entry),
+                        ownerId,
+                        workspaceId).get(0));
     }
 
     @Override
+    @Transactional
     public VaultEntry save(VaultEntry entry) {
+        String primaryUrl = entry.urls().isEmpty()
+                ? ""
+                : entry.urls().get(0);
+        long entryId;
         if (entry.id() == null) {
             KeyHolder keys = new GeneratedKeyHolder();
             jdbc.update((connection) -> {
@@ -256,7 +271,7 @@ public class JdbcVaultRepository
                 statement.setString(3, entry.name());
                 statement.setString(4, entry.username());
                 statement.setString(5, entry.passwordCiphertext());
-                statement.setString(6, entry.url());
+                statement.setString(6, primaryUrl);
                 statement.setString(7, entry.category());
                 statement.setString(8, entry.notes());
                 statement.setTimestamp(9, timestamp(entry.createdAt()));
@@ -267,36 +282,35 @@ public class JdbcVaultRepository
             if (key == null) {
                 throw new IllegalStateException("密码条目创建失败");
             }
-            return findByIdAndOwnerIdAndWorkspaceId(
-                    key.longValue(),
+            entryId = key.longValue();
+        } else {
+            jdbc.update(
+                    """
+                    UPDATE vault_entry
+                    SET name = ?,
+                        username = ?,
+                        password_ciphertext = ?,
+                        url = ?,
+                        category = ?,
+                        notes = ?,
+                        updated_at = ?
+                    WHERE id = ? AND owner_id = ? AND workspace_id = ?
+                    """,
+                    entry.name(),
+                    entry.username(),
+                    entry.passwordCiphertext(),
+                    primaryUrl,
+                    entry.category(),
+                    entry.notes(),
+                    timestamp(entry.updatedAt()),
+                    entry.id(),
                     entry.ownerId(),
-                    entry.workspaceId())
-                    .orElseThrow();
+                    entry.workspaceId());
+            entryId = entry.id();
         }
-        jdbc.update(
-                """
-                UPDATE vault_entry
-                SET name = ?,
-                    username = ?,
-                    password_ciphertext = ?,
-                    url = ?,
-                    category = ?,
-                    notes = ?,
-                    updated_at = ?
-                WHERE id = ? AND owner_id = ? AND workspace_id = ?
-                """,
-                entry.name(),
-                entry.username(),
-                entry.passwordCiphertext(),
-                entry.url(),
-                entry.category(),
-                entry.notes(),
-                timestamp(entry.updatedAt()),
-                entry.id(),
-                entry.ownerId(),
-                entry.workspaceId());
+        replaceUrls(entryId, entry.urls(), entry.updatedAt());
         return findByIdAndOwnerIdAndWorkspaceId(
-                entry.id(),
+                entryId,
                 entry.ownerId(),
                 entry.workspaceId())
                 .orElseThrow();
@@ -561,6 +575,69 @@ public class JdbcVaultRepository
                 timestamp(now));
     }
 
+    private List<VaultEntry> attachUrls(
+            List<VaultEntry> entries,
+            long ownerId,
+            String workspaceId) {
+        if (entries.isEmpty()) return entries;
+        Map<Long, List<String>> urlsByEntryId = new HashMap<>();
+        jdbc.query(
+                """
+                SELECT entry_url.entry_id, entry_url.url
+                FROM vault_entry_url entry_url
+                INNER JOIN vault_entry entry ON entry.id = entry_url.entry_id
+                WHERE entry.owner_id = ? AND entry.workspace_id = ?
+                ORDER BY entry_url.entry_id, entry_url.sort_order, entry_url.id
+                """,
+                result -> {
+                    long entryId = result.getLong("entry_id");
+                    urlsByEntryId
+                            .computeIfAbsent(entryId, ignored -> new ArrayList<>())
+                            .add(result.getString("url"));
+                },
+                ownerId,
+                workspaceId);
+        return entries.stream()
+                .map(entry -> new VaultEntry(
+                        entry.id(),
+                        entry.ownerId(),
+                        entry.workspaceId(),
+                        entry.name(),
+                        entry.username(),
+                        entry.passwordCiphertext(),
+                        urlsByEntryId.getOrDefault(entry.id(), List.of()),
+                        entry.category(),
+                        entry.notes(),
+                        entry.createdAt(),
+                        entry.updatedAt()))
+                .toList();
+    }
+
+    private void replaceUrls(
+            long entryId,
+            List<String> urls,
+            Instant createdAt) {
+        jdbc.update(
+                "DELETE FROM vault_entry_url WHERE entry_id = ?",
+                entryId);
+        if (urls.isEmpty()) return;
+        jdbc.batchUpdate(
+                """
+                INSERT INTO vault_entry_url (
+                    entry_id, url, sort_order, created_at
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                urls.stream()
+                        .map(url -> new Object[]{
+                                entryId,
+                                url,
+                                urls.indexOf(url),
+                                timestamp(createdAt)
+                        })
+                        .toList());
+    }
+
     private static VaultEntry mapEntry(
             ResultSet result,
             int rowNumber) throws SQLException {
@@ -571,7 +648,7 @@ public class JdbcVaultRepository
                 result.getString("name"),
                 result.getString("username"),
                 result.getString("password_ciphertext"),
-                result.getString("url"),
+                List.of(),
                 result.getString("category"),
                 result.getString("notes"),
                 instant(result, "created_at"),
